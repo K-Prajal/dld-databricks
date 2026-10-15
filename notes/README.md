@@ -1,0 +1,1 @@
+Written notes for humans: learning_log.md (what I built, what broke, why) and decisions.md (choices and rejected options).

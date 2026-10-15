@@ -1,0 +1,1 @@
+Numbered SQL setup files (schemas, tables, dimensions, facts) that the migration ledger runs once each.

@@ -1,0 +1,1 @@
+One SQL file per data quality rule, each with a reason and a threshold.
