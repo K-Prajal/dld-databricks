@@ -7,7 +7,7 @@ CREATE SCHEMA IF NOT EXISTS dld.mart;
 CREATE SCHEMA IF NOT EXISTS dld.meta;
 
 CREATE VOLUME IF NOT EXISTS dld.raw.landing;
--- 'Original files exactly as received';
+-- 'Original files exactly as received'
 
 CREATE VOLUME IF NOT EXISTS dld.raw.checkpoints;
--- 'Auto Loader progress files';
+-- 'Auto Loader progress files'

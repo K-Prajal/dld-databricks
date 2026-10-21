@@ -13,13 +13,23 @@
 - Why: the Databricks GitHub app was linked, but not given access to this repo
 - How I fixed it: on GitHub, Settings > Applications > Databricks > Configure, then added `dld-databricks` under "Only select repositories"
 
-**What I learned (in my own words):**
+**What I learned :**
 - A Git folder is a Databricks folder linked to a GitHub repo.
 - .gitignore keeps secrets and data files out of Git.
 - Git doesn't track empty folders, so each one needs a placeholder file.
 
-**Still unsure about:**
-- Why the brief wants setup SQL kept in files instead of run once in the UI
-
 **Next step:**
 - Plan 001_schemas.sql and try to create catalog dld
+> end
+
+**What i build:**
+- I created the catalog dld, 5 schemas raw, stg, core, meta, mart and 2 volumes landing and checkpoints in raw schema. and created a decision.md file in notes for writing my reasons for decision.
+- nothing broke 
+- commited the changes into github
+> end
+
+**Questions:**
+-Which columns does meta.schema_migration need? (Think: the file name, the hash, and when it ran.)
+
+-What should migrate.py do in each of these three cases: a new file, a file that ran before with the same hash, and a file that ran before with a different hash?
+-The ledger table lives in meta, which 001 creates. How can the ledger record 001 if the table doesn’t exist yet when 001 runs?
