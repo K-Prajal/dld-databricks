@@ -7,6 +7,9 @@ def list_migrations(sql_dir):
 LEDGER = "dld.meta.schema_migration"
 def get_applied(spark):
     rows = spark.sql(f"SELECT file_name, file_hash FROM {LEDGER}").collect()
+    names = [row["file_name"] for row in rows]
+    if len(names) != len(set(names)):
+        raise RuntimeError("Ledger has duplicate file names.")
     return {row["file_name"]: row["file_hash"] for row in rows}
 
 def check_migration(file_name, stored_hash, current_hash):
