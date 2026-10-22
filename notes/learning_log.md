@@ -117,7 +117,24 @@
 **Still open**
 - Lakeflow Job (I need to study jobs first), optional get_applied tests, the explain-back items, the skills checklist tick.
 
+**Done (job)**
+- Created notebooks/d1_run_checks (one cell) and the job run_checks. First run Succeeded, a deliberate "bogus" run Failed, retries switched off, final run Succeeded.
 
+**Learned (job)**
+- A job is a saved, named run of one or more tasks on compute, with a run history. A task fails when the code raises, which is why main raises at the end.
+- Job run ID identifies one run of the whole job. Task run ID identifies one task inside it. Repair run re-runs only the failed tasks.
+- A green job proves little. Make it fail once on purpose and check that the status goes red.
+- On serverless, auto-optimization can retry a failed job up to 3 times. Turn it off for deterministic checks.
+- The job reads files from the workspace Git folder, so an uncommitted scratch edit (like "bogus") affects the next run. Revert it straight away.
+- run_id groups rows: a grouped query on check_run showed 7 runs of 4 rows, and exposed the retry as two runs 24 seconds apart.
+- checked_at is UTC. IST is 5.5 hours ahead.
+- Ignore AI-suggested triggers unless I chose them.
+
+**Mistakes to remember (job)**
+- Passed the checks folder instead of sql/ddl as the migrations path.
+- Missed that I had not read the Retries setting before running a failing test.
+
+***D1 IS COMPLETED***
 
 
 

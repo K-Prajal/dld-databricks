@@ -227,7 +227,19 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Decision:** createDataFrame(rows, "run_id string, checked_at timestamp, ... detail string").
 - **Rejected:** letting Spark infer types. On an all-pass run every detail is None, so Spark has nothing to infer the type from and the call fails.
 
+## D1-023: The job runs a notebook that calls main(), not run_all.py directly
+- **Date:** 2026-10-22 | **Status:** applied (job `run_checks`, task `run_checks`, serverless)
+- **Decision:** notebooks/d1_run_checks adds the repo to sys.path, imports main from checks.run_all and calls it with spark and the sql/ddl path. The job's task type is Notebook, source Workspace.
+- **Rejected:** a Python-file task. It would need its own Spark session and path handling, plus an `if __name__ == "__main__":` guard so that importing run_all in tests does not trigger a run. A notebook reuses the pattern already proven in d1_foundation and keeps its output in the run history.
+- **Rule:** the notebook must not catch the error from main. The RuntimeError has to reach the job so the run shows Failed.
 
+## D1-024: Serverless auto-optimization (automatic retries) is switched off for run_checks
+- **Date:** 2026-10-22 | **Status:** applied
+- **Context:** a deliberate failure ("bogus" schema) was retried automatically 24 seconds later, because "Enable serverless auto-optimization" allows up to 3 retries. It wrote a second set of 4 rows with the same failure.
+- **Decision:** untick auto-optimization, with "No retries" and no retry on timeout.
+- **Rejected:** leaving retries on. The checks are deterministic, so a missing schema is still missing on the second try. A retry only repeats the failure and adds duplicate evidence to check_run.
+- **Proof:** run history showed "Launched: By retry scheduler" on the failed run. check_run held 28 rows, with the failed run and its retry both recorded (rows 6e819c59 and 5a45f300).
+- **Not applied:** the suggested table-update trigger on dld.meta.schema_migration. A trigger is a later design decision, so D1 stays with manual runs.
 
 
 
