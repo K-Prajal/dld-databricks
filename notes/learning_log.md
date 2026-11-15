@@ -136,6 +136,96 @@
 
 ***D1 IS COMPLETED***
 
+## 2026-11-05 — D2 Step 2 (feasibility checks A–D)
+
+**Done**
+- Gate re-verified: dld has only the two meta tables; both volumes empty; no leftovers.
+- Check A: created workspace secret scope `dld` with `WorkspaceClient`; dummy round trip; deleted the dummy; saw the missing-secret error on purpose.
+- Check D: COPY INTO FILEFORMAT = EXCEL works on serverless. Two practice tables in learn.raw (`d2_excel_test`, `d2_excel_test2`). Found `headerRows` (the real option), enabled the timestampNtz table feature, loaded 3 rows: names id/name/sale_date, id bigint, sale_date timestamp_ntz.
+- Check B parked (SAS link broken in transit). Check C deferred (the copy in Step 5 is the test).
+
+**Learned**
+- FORMAT_OPTIONS are read rules for the source; COPY_OPTIONS are write rules for the target. mergeSchema belongs in COPY_OPTIONS.
+- The Excel header option is `headerRows` (0/1), not `header`. Unknown options are silently ignored — no error, no effect. Dangerous.
+- `headerRows=0` → all STRING columns named _c0… with the header row as data. `headerRows=1` → real names + types. The PDF wants both (real names + all text): open design question for Step 3.
+- Newer types need a Delta table feature enabled: `ALTER TABLE … SET TBLPROPERTIES ('delta.feature.timestampNtz' = 'supported')`.
+- Databricks redacts secret values in cell output ([REDACTED]). Display layer only — the kernel still holds the value, so a comparison (==) is the proof, never a print.
+- Error messages often contain their own fix — three times today.
+- A dbutils error arrives wrapped as Py4JJavaError — read the message, ignore the wrapper name.
+- A file's printed size is not part of its name (I pasted " 5427" into a path).
+- Spaces in volume file names work for COPY INTO (good for "projects_2026-07-06_16-25-21_0001 (1).xlsx").
+- openpyxl is not on this serverless compute, so .xlsx parsing must happen inside the engine (COPY INTO), not in Python.
+- Wrong predictions are the interesting ones: I predicted id would be string; it came back bigint, because headerRows=1 switches on type inference.
+
+**Mistakes to remember**
+- At the gate I guessed 10–20 tables and 7 volumes, and sent no prediction before running. The real answer was 2 tables and 2 volumes.
+- Ran cells three times without sending the prediction first.
+- Copied the size number into the file path.
+- Guessed an option name (`header`) instead of checking the documented options list first.
+
+**Still open**
+- Fix the SAS link (before Step 5): full link on one line, browser test; ask sir for a fresh one if needed.
+- Step 3 design session (names vs types is the first question).
+- Practice objects in learn.raw (d2_excel_test, d2_excel_test2, Practice set.xlsx): clean up at the end of D2.
+- D1 leftovers: skills checklist unticked; patterns.md updates (try/except-to-data, set subtraction, one run_id per run, deliberate-failure test, read-the-error's-suggestion).
+
+## 2026-11-05 — D2 Step 3 (raw layer design)
+
+**Done**
+- First choice was Design 2 (all-string raw, the PDF rule). Tested it: headerRows=1 + inferSchema=false on learn.raw.d2_excel_test3.
+- The option was silently ignored — typed schema again, 3 rows. My prediction's second branch was right.
+- Asked my mentor: forcing all-string is not needed. Reversed the decision — raw keeps inferred types, single COPY INTO with headerRows=1 (D2-007). d2_excel_test3 is the proof it works.
+- Chose Auto Loader for all CSVs, including the 722 MB transactions file (D2-008).
+- Found the Blob container layout myself (extract-1 flat with 5 v1 files, extract-2 with 9 main-table files, landing feed for D6). Decided per-source subfolders in the landing volume (D2-009).
+
+**Learned**
+- The Excel reader ALWAYS infers. 'inferSchema' is not a real option — the second silently ignored option name today, after 'header'. A wrong option name gives no error and no effect.
+- Error messages often contain their own fix — 4th time today (the timestampNtz ALTER on a fresh table).
+- Auto Loader's CSV default is all-STRING, the mirror opposite of the Excel reader. The same "is raw text?" question has opposite defaults in the two readers.
+- COPY INTO re-scans the whole source every run; Auto Loader is incremental through its checkpoint. The 722 MB file settles the choice.
+- Auto Loader maps one directory to one table, so the landing layout is a design decision, not an accident.
+- Blob layout: v1 = 5 files flat in extract-1/; extract-2 = main tables, transactions split into 2x 568 MB (the D3 split-file case); the container's landing/ is the D6 daily feed.
+
+**Mistakes to remember**
+- Locked D2-007 to the PDF's rule before asking my mentor. The discarded experiment still taught me inferSchema is ignored, so nothing was wasted — but asking earlier saves work.
+- I let the assistant add cells without my approval (a listing cell I then deleted). New rule: no cell without an explanation and my yes first.
+
+**Still open**
+- Fix the SAS link (before Step 5): one line, browser test, fresh link from sir if needed.
+- Step 4: design the download from Blob into the 5 landing subfolders.
+- Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
+- D1 leftovers: skills checklist; patterns.md updates (add: wrong option names are silently ignored).
+
+## 2026-11-15 — D2 Step 4 (download Blob → landing)
+
+**Done**
+- Tested the fresh SAS link in the browser: `AuthorizationPermissionMismatch` on the list request. Read the link's flags myself (sp=r, sr=c, valid to 30 Nov): signature valid, List permission missing.
+- Decided the Read-only adaptation (D2-010): no listing step, download the 15 exact known paths, assert-guarded.
+- Stored the real SAS in the secret scope with a one-time cell, then deleted the pasted value from the cell (hygiene).
+- Fixed a real bug by reading the error: `TypeError: 'StorageStreamDownloader' object does not support the context manager protocol` — download_blob()'s object is not a context manager in azure-storage-blob 12.22.0. Fix: assign it; keep `with` for the file handle only.
+- First run: copied=15 skipped=0, 1.88 GB, a few minutes. Byte-verified: dld_transactions-open.csv = 722,684,422 bytes.
+- Re-run: first attempt hung 16 minutes on a seconds-expected skip-only run; cancelled; sizes byte-identical = nothing was written; restarted the session (`dbutils.library.restartPython()`); re-run took seconds: copied=0 skipped=15.
+
+**Learned**
+- SAS URL flags are readable and diagnose the problem: sr (scope), sp (permissions), st/se (validity). Only sig is the secret. `AuthorizationPermissionMismatch` = signature OK, this operation not permitted — different from `Signature did not match`.
+- `with X as y:` needs the context manager protocol (`__enter__`/`__exit__`); not every object has it. The TypeError names the object and the protocol — the fix is exactly what the error implies.
+- A pinned %pip install is idempotent; "Requirement already satisfied" plus the restart note is normal, not an error.
+- MiB vs MB: 689.2 MiB = 722 MB decimal. Same bytes, different units — check units before calling a number wrong.
+- A one-time cell stays executed-and-abandoned: never re-run the SAS-store cell — the placeholder would overwrite the real secret. Generic tool warnings ("re-run before trusting output") can be wrong for one-time cells.
+- Expected runtime is a prediction too: a skip-only run must take seconds. Minutes elapsed on a seconds-expected run = something is stuck; a session restart clears it. Cancel is safe when an independent byte-level check proves the files are untouched.
+
+**Mistakes to remember**
+- Waited 16 minutes before asking about the hung run. The expected-runtime instinct should have fired after the first minute.
+- Not mine, but the lesson is shared: the assistant assumed download_blob() was a context manager without checking. Assume nothing about an API; let the error tell the truth.
+
+**Still open**
+- Commit Step 3 + Step 4 notes to Git.
+- patterns.md additions grew: wrong-option-names-silently-ignored; not-every-object-is-a-context-manager; one-time cells never re-run; MiB vs MB; expected-runtime-as-a-signal.
+- Next chat (Step 5+): production/evidence copy notebook (re-runs as a 15-skip no-op by design), then the loads into the 14 raw tables, lineage columns, meta.file_registry, meta.load_log.
+- SAS token expires 30 Nov — the copy no longer needs it (files are landed), but nothing else should wait that long.
+- Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
+- D1 leftovers: skills checklist; patterns.md updates.
+
 
 
 

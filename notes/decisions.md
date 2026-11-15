@@ -241,6 +241,73 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Proof:** run history showed "Launched: By retry scheduler" on the failed run. check_run held 28 rows, with the failed run and its retry both recorded (rows 6e819c59 and 5a45f300).
 - **Not applied:** the suggested table-update trigger on dld.meta.schema_migration. A trigger is a later design decision, so D1 stays with manual runs.
 
+## D2-001: D2 is built inside `dld`
+- **Date:** 2026-11-05 | **Status:** agreed, replaces my 1 Nov "separate catalog" rule
+- **Context:** the gate re-checked dld: zero tables in raw/stg/core/mart, both volumes (landing, checkpoints) empty, only the two meta tables, leftover-objects list empty.
+- **Decision:** build D2 inside `dld`.
+- **Rejected:** a separate catalog — it would need its own migrations, checks and grants, and `dld` was created for exactly this project.
+- **Why:** the state was verified with information_schema queries, not assumed.
+
+## D2-002: The SAS URL lives in secret scope `dld`, key `sas_url`
+- **Date:** 2026-11-05 | **Status:** scope created and proven; real secret not stored yet (link broken)
+- **Decision:** a workspace secret scope `dld` holds the SAS as key `sas_url`; ETL cells read it with `dbutils.secrets.get`. Scope created with the SDK (`WorkspaceClient`), not the UI.
+- **Proof:** dummy round trip (put_secret → get → equal True), `[REDACTED]` in output when printed directly, and a deleted key fails fast with "Secret does not exist with scope: dld and key: sas_url".
+- **Rejected:** SAS in code, notebooks, Git or chat (never); a job parameter, because its value is visible in run details.
+- **Note:** Free Edition docs do not list secret scopes as unsupported — verified by run, not by docs alone.
+
+## D2-003: Check B parked — the SAS link is broken in transit
+- **Date:** 2026-11-05 | **Status:** parked, deadline before Step 5
+- **Context:** fresh SAS from sir. Clicking it gives AuthenticationFailed "Signature did not match". The string-to-sign shows: account `zohopms`, container `$root`, valid 2026-11-05 13:30 IST to 2026-11-30 21:45 IST — so not expired, not early.
+- **Decision:** park the check. Fix = select the whole link across line breaks, join to one line, test in the browser; if it still fails, ask sir for a fresh link sent as plain text. The link must work before Step 5 (the copy).
+- **Design note:** `$root` is the special container whose blob URLs have no container segment — path building in Step 5 must account for it.
+
+## D2-004: Check C is "the real copy is the test"
+- **Date:** 2026-11-05
+- **Decision:** no separate space test before the copy; Step 5 itself is the test.
+- **Why:** no documented volume size limit for Free Edition exists, there is no quota API, and a small write proves nothing about 1.9 GB.
+
+## D2-005: COPY INTO with Excel works — names-vs-types choice is open
+- **Date:** 2026-11-05 | **Status:** proven in `learn.raw` (d2_excel_test, d2_excel_test2); Step 3 must pick a mode
+- **Measured facts:** headerRows unset → ALL columns STRING, names `_c0`…, header row loads as data. `headerRows=1` → real names from row 1, but type inference: `id` → bigint, `sale_date` → timestamp_ntz, `name` → string; typed dates need `ALTER TABLE … SET TBLPROPERTIES ('delta.feature.timestampNtz' = 'supported')` first. File names with spaces work. Excel needs Runtime 17.1+ (docs).
+- **Rejected:** `'header'` as an option name — silently ignored (the real option is `headerRows`). Unknown options fail silently: dangerous.
+- **Open question for Step 3:** the PDF wants raw tables with real names AND all-text columns; the engine offers one or the other.
+
+## D2-006: Prediction as a first-line comment; TYPE cells stay the default
+- **Date:** 2026-11-05
+- **Decision:** every cell that runs in this project starts with a comment line holding the written prediction — the run's timestamp proves the prediction came first. TYPE cells (I type to learn) remain the default; a cell delivered directly into the notebook by the assistant happens only when chat formatting breaks, is labelled, and is the exception.
+- **Rejected:** predicting after running, or not at all (three predictionless runs today).
+- **Division of learning:** prediction, run and comparison are always mine; typing is glue, not the learning.
+
+## D2-007: Raw tables keep the reader's inferred types
+- **Date:** 2026-11-05 | **Status:** decided after mentor guidance; reverses my first Step 3 choice
+- **Context:** the PDF wants raw columns all text. Measured today: the Excel reader with `headerRows=1` ALWAYS infers types, and `'inferSchema'='false'` is silently ignored (second fake option name today, after `header`). All-string with real names in one COPY INTO is impossible.
+- **Decision:** raw tables are typed as the reader infers them: single `COPY INTO` with `FORMAT_OPTIONS ('headerRows'='1')`. `stg` casts are the safety net for wrong or drifting types.
+- **Rejected:** forcing all text (two-hop cast, or headerRows=0 + rename + cleanup) — my mentor says it is not needed, and it fights the engine, which always infers.
+- **Accepted risk:** inference follows the file's contents. A future file with a malformed value can change a column type or fail the load. Drift checks and stg casts catch this after the fact.
+- **Proof:** learn.raw.d2_excel_test2 and d2_excel_test3: 3 rows, id bigint, name string, sale_date timestamp_ntz.
+
+## D2-008: CSVs load with Auto Loader, not COPY INTO
+- **Date:** 2026-11-05 | **Status:** decided
+- **Decision:** every CSV source (the 3 small v1 CSVs and the 722 MB dld_transactions-open.csv) loads with Auto Loader: one readStream per source table, its own schemaLocation and checkpointLocation under dld.raw.checkpoints, `trigger(availableNow=True)`, `cloudFiles.inferColumnTypes='true'`.
+- **Why:** COPY INTO re-scans the whole source on every run — wrong for 722 MB and for the big data I will meet at work. Auto Loader's checkpoint remembers processed files; a re-run loads nothing new.
+- **Note:** Auto Loader's CSV default is ALL-STRING — the mirror opposite of the Excel reader. `inferColumnTypes='true'` is required to match the typed-raw decision D2-007.
+- **Boundary:** Auto Loader's idempotency replaces file-tracking for the load itself; the PDF's hash checks are integrity checks on top, not replaced.
+
+## D2-009: Landing volume mirrors the Blob layout (REVISED 15 Nov — supersedes the per-source folders chosen 5 Nov)
+- **Date:** 2026-11-05, revised 2026-11-15 | **Status:** decided — final
+- **Context:** first choice (5 Nov) was per-source subfolders (`buildings/`, `developers/`, …) because Auto Loader maps one directory to one table and `extract-1/` mixes sources. The PDF re-read then showed the brief REQUIRES the Blob subfolders preserved in landing, 15 files, names unchanged. I chose the brief's layout so I can compare with my seniors and ask for help.
+- **Decision:** dld.raw.landing mirrors the Blob structure: `landing/extract-1/`, `landing/extract-2/`, `landing/landing/`, 15 data files with exact names. README.txt and the 4 folder entries are not copied.
+- **Consequence for D2-008:** with sources mixed inside each folder, each Auto Loader stream needs a `pathGlobFilter` per file — one stream still means one table.
+- **Also found:** `extract-2/` holds the main tables, with transactions split into 2x 568 MB files (the split-file case, D2's "refuse part 1 without part 2"), and the container's `landing/` folder holds the D6 daily feed (transactions-2026-08-24.csv).
+
+## D2-010: Copy skips the listing — Read-only SAS, 15 known paths
+- **Date:** 2026-11-15 | **Status:** decided, executed, verified
+- **Context:** the fresh SAS from my mentor is container-scoped and Read-only (`sp=r`, `sr=c`, valid to 30 Nov). Browser test: the list request fails with `AuthorizationPermissionMismatch` — the signature is valid, the List permission is missing. Downloads by exact name work.
+- **Decision:** the copy has NO listing step. The 15 exact file paths come from the Blob tree (trusted: 3+ seniors completed D5 with these files), guarded by `assert len(FILES) == 15` (fail fast before any download). Each file is downloaded by exact name, streamed chunk by chunk.
+- **Why:** avoids a third round-trip to my mentor; the brief's Option A never requires a listing — the "20 entries" note is a trip-up warning for when you do list.
+- **Accepted risk:** a typo'd filename would fail with `BlobNotFound` naming the path. Did not happen: all 15 copied and byte-verified (722,684,422 bytes for the transactions file).
+- **Verified:** first run copied=15 skipped=0 (1.88 GB); immediate re-run copied=0 skipped=15 — idempotent, per the brief's re-run rule.
+
 
 
 
