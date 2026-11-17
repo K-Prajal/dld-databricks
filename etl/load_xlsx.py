@@ -1,5 +1,7 @@
 import os
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from etl.registry import file_sha256, get_registry, decide, register_file
 from etl.load_log import log_outcome
 
@@ -12,6 +14,11 @@ XLSX_TARGETS = {
     "extract-2/projects_2026-07-06_16-25-21_0001 (1).xlsx": "dld.raw.projects_v2",
     "extract-2/real_estate_permits_2026-08-21_17-25-23_0001.xlsx": "dld.raw.permits_v2",
     "extract-2/residential_sale_index_2026-08-01_17-26-06_0001.xlsx": "dld.raw.sale_index_v2",
+}
+
+# Constant: the Strict file, loaded by a different loader (path to table)
+STRICT_TARGETS = {
+    "extract-1/dld_residential_sale_index-open.xlsx": "dld.raw.sale_index_v1",
 }
 
 
@@ -75,22 +82,29 @@ def load_xlsx_file(spark, root, rel, table, file_hash):
     return spark.table(table).where(F.col("_file_id") == h).count()
 
 
-# Runs one whole Excel pass, logs every outcome, returns the failures (the caller fails at the end)
-def run_xlsx_load(spark, root, run_id, targets=XLSX_TARGETS):
+# Runs one whole Excel pass over both target maps, logs every outcome, returns the failures
+def run_xlsx_load(spark, root, run_id, targets=XLSX_TARGETS, strict_targets=STRICT_TARGETS):
     failures = []
     memo = {}
+    all_targets = {**targets, **strict_targets}
 
     def hash_of(p):
         if p not in memo:
             memo[p] = file_sha256(root + "/" + p)
         return memo[p]
 
-    plan = plan_xlsx(list_xlsx_files(root), hash_of, get_registry(spark), targets)
+    # the loader is chosen by the path, one place only
+    def load_one(p, table):
+        if p in strict_targets:
+            return load_strict_file(spark, root + "/" + p, table, hash_of(p))
+        return load_xlsx_file(spark, root, p, table, hash_of(p))
+
+    plan = plan_xlsx(list_xlsx_files(root), hash_of, get_registry(spark), all_targets)
 
     # skipped and refused go to the log at once (decision 26)
     to_load = []
     for p, (action, reason) in plan.items():
-        table = targets.get(p, "unknown")
+        table = all_targets.get(p, "unknown")
         if action == "skip":
             log_outcome(spark, run_id, p, table, "skipped", 0, reason)
         elif action == "refuse":
@@ -101,9 +115,9 @@ def run_xlsx_load(spark, root, run_id, targets=XLSX_TARGETS):
 
     # one file at a time: load, count, register, then log
     for p in to_load:
-        table = targets[p]
+        table = all_targets[p]
         try:
-            n = load_xlsx_file(spark, root, p, table, hash_of(p))
+            n = load_one(p, table)
         except Exception as e:
             log_outcome(spark, run_id, p, table, "refused", 0, "load failed: " + str(e)[:300])
             failures.append((p, str(e)[:300]))
@@ -115,3 +129,53 @@ def run_xlsx_load(spark, root, run_id, targets=XLSX_TARGETS):
             register_file(spark, p, hash_of(p))
             log_outcome(spark, run_id, p, table, "loaded", n)
     return failures
+
+
+# Constants: Strict OOXML namespace and the one sheet we read
+STRICT_NS = "{http://purl.oclc.org/ooxml/spreadsheetml/main}"
+STRICT_SHEET = "xl/worksheets/sheet1.xml"
+
+
+# Reads the Strict file with zipfile and XML, returns (header names, data rows) as the file's own text
+def read_strict_sheet(full_path):
+    z = zipfile.ZipFile(full_path)
+    ss = ET.fromstring(z.read("xl/sharedStrings.xml"))
+    strings = ["".join(t.text or "" for t in si.iter(STRICT_NS + "t")) for si in ss.findall(STRICT_NS + "si")]
+    sheet = ET.fromstring(z.read(STRICT_SHEET))
+    rows = sheet.find(STRICT_NS + "sheetData").findall(STRICT_NS + "row")
+
+    def cell_text(c):
+        v = c.find(STRICT_NS + "v")
+        if v is None:
+            return None
+        return strings[int(v.text)] if c.get("t") == "s" else v.text
+
+    grid = []
+    letters = None
+    for r in rows:
+        cells = r.findall(STRICT_NS + "c")
+        row_letters = [re.match(r"[A-Z]+", c.get("r")).group() for c in cells]
+        if letters is None:
+            letters = row_letters
+        if row_letters != letters:
+            raise RuntimeError("cell columns differ in row " + r.get("r"))
+        grid.append([cell_text(c) for c in cells])
+    return grid[0], grid[1:]
+
+
+# Loads the Strict file into its table, returns the row count
+def load_strict_file(spark, full_path, table, file_hash):
+    from pyspark.sql import functions as F
+    orphans = spark.table(table).where(F.col("_file_id") == file_hash).count()
+    if orphans > 0:
+        raise RuntimeError(f"orphan rows in {table}: {orphans}")
+    names, data = read_strict_sheet(full_path)
+    table_cols = [c for c in spark.table(table).columns if not c.startswith("_")]
+    if names != table_cols:
+        raise RuntimeError(f"header mismatch: {set(names) ^ set(table_cols)}")
+    df = spark.createDataFrame(data, ",".join(f"{n} STRING" for n in names))
+    df = (df.withColumn("_file_id", F.lit(file_hash))
+            .withColumn("_row_num", F.monotonically_increasing_id())
+            .withColumn("_ingested_at", F.current_timestamp()))
+    df.write.mode("append").saveAsTable(table)
+    return spark.table(table).where(F.col("_file_id") == file_hash).count()
