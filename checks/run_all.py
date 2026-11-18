@@ -32,6 +32,10 @@ RAW_DATA_COLUMNS = {
     "sale_index_v2": ["all_monthly_index", "all_monthly_price_index", "all_quarterly_index", "all_quarterly_price_index", "all_yearly_index", "all_yearly_price_index", "first_date_of_month", "flat_monthly_index", "flat_monthly_price_index", "flat_quarterly_index", "flat_quarterly_price_index", "flat_yearly_index", "flat_yearly_price_index", "villa_monthly_index", "villa_monthly_price_index", "villa_quarterly_index", "villa_quarterly_price_index", "villa_yearly_index", "villa_yearly_price_index", "load_timestamp"],
 }
 
+# Constants for the ledger-side checks (registry and load log)
+REGISTRY_TABLE = "dld.meta.file_registry"
+LOG_TABLE = "dld.meta.load_log"
+
 # Shared helper: a check that cannot run becomes a failed result
 def could_not_run(check_name, target, error):
     return {
@@ -135,6 +139,61 @@ def check_raw_drift(spark):
             results.append(could_not_run("raw_drift", target, e))
     return results
 
+def check_orphans(spark, registry=REGISTRY_TABLE):
+    # One dict per raw table: rows whose _file_id is not a registered file_hash.
+    results = []
+    for table in RAW_DATA_COLUMNS:
+        target = f"dld.raw.{table}"
+        try:
+            n = spark.sql(
+                f"SELECT count(*) AS n FROM {target} AS t "
+                f"LEFT ANTI JOIN {registry} AS r ON t._file_id = r.file_hash"
+            ).first()["n"]
+            results.append({
+                "check_name": "orphan_rows",
+                "target": target,
+                "passed": n == 0,
+                "detail": "ok" if n == 0 else f"{n} rows with _file_id not in registry",
+            })
+        except Exception as e:
+            results.append(could_not_run("orphan_rows", target, e))
+    return results
+
+def check_registered_has_loaded_row(spark, registry=REGISTRY_TABLE, log=LOG_TABLE):
+    # A registered file must have at least one load_log row with status loaded.
+    try:
+        rows = spark.sql(
+            f"SELECT r.file_name FROM {registry} AS r "
+            f"LEFT ANTI JOIN (SELECT DISTINCT file_name FROM {log} WHERE status = 'loaded') AS l "
+            "ON r.file_name = l.file_name"
+        ).collect()
+        names = sorted(r["file_name"] for r in rows)
+        return {
+            "check_name": "registered_has_loaded_row",
+            "target": registry,
+            "passed": not names,
+            "detail": "ok" if not names else f"registered but no loaded row: {names}",
+        }
+    except Exception as e:
+        return could_not_run("registered_has_loaded_row", registry, e)
+
+def check_loaded_rows_positive(spark, log=LOG_TABLE):
+    # A loaded row with rows_loaded 0 or NULL is a finding (decision 29).
+    try:
+        rows = spark.sql(
+            f"SELECT file_name FROM {log} "
+            "WHERE status = 'loaded' AND (rows_loaded IS NULL OR rows_loaded <= 0)"
+        ).collect()
+        names = sorted(r["file_name"] for r in rows)
+        return {
+            "check_name": "loaded_rows_positive",
+            "target": log,
+            "passed": not names,
+            "detail": "ok" if not names else f"loaded with 0 or NULL rows: {names}",
+        }
+    except Exception as e:
+        return could_not_run("loaded_rows_positive", log, e)
+
 # Run all checks, record everything, then fail (Rule 4)
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
@@ -142,6 +201,9 @@ def main(spark, sql_dir):
     results = [check_schemas(spark), check_volumes(spark),
                check_ledger(spark, sql_dir), check_drift(spark)]
     results.extend(check_raw_drift(spark))
+    results.extend(check_orphans(spark))
+    results.append(check_registered_has_loaded_row(spark))
+    results.append(check_loaded_rows_positive(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
     schema = "run_id string, checked_at timestamp, check_name string, target string, passed boolean, detail string"
