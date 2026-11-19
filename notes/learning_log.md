@@ -196,57 +196,52 @@
 - Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
 - D1 leftovers: skills checklist; patterns.md updates (add: wrong option names are silently ignored).
 
-## 2026-11-15 — D2 Step 4 (download Blob → landing)
+## 2026-11-15: D2 Step 4 (download Blob to landing)
 
 **Done**
-- Tested the fresh SAS link in the browser: `AuthorizationPermissionMismatch` on the list request. Read the link's flags myself (sp=r, sr=c, valid to 30 Nov): signature valid, List permission missing.
-- Decided the Read-only adaptation (D2-010): no listing step, download the 15 exact known paths, assert-guarded.
-- Stored the real SAS in the secret scope with a one-time cell, then deleted the pasted value from the cell (hygiene).
-- Fixed a real bug by reading the error: `TypeError: 'StorageStreamDownloader' object does not support the context manager protocol` — download_blob()'s object is not a context manager in azure-storage-blob 12.22.0. Fix: assign it; keep `with` for the file handle only.
-- First run: copied=15 skipped=0, 1.88 GB, a few minutes. Byte-verified: dld_transactions-open.csv = 722,684,422 bytes.
-- Re-run: first attempt hung 16 minutes on a seconds-expected skip-only run; cancelled; sizes byte-identical = nothing was written; restarted the session (`dbutils.library.restartPython()`); re-run took seconds: copied=0 skipped=15.
+- Tested the fresh SAS link in the browser. The list request gave AuthorizationPermissionMismatch. I read the link flags myself (sp=r, sr=c, valid to 30 Nov). The signature is valid, but the List permission is missing.
+- Decided on the Read-only fix (D2-010): no listing step. Download the 15 exact known paths, guarded by an assert.
+- Stored the real SAS in the secret scope with a one-time cell, then deleted the pasted value from the cell.
+- Fixed a bug by reading the error: `TypeError: 'StorageStreamDownloader' object does not support the context manager protocol`. In azure-storage-blob 12.22.0, the object from download_blob() cannot be used with `with`. Fix: assign it to a variable and keep `with` only for the file handle.
+- First run: copied=15, skipped=0, 1.88 GB, a few minutes. Byte check: dld_transactions-open.csv = 722,684,422 bytes.
+- Re-run: the first attempt hung for 16 minutes on a skip-only run that should take seconds. I cancelled it. File sizes were identical, so nothing was written. I restarted Python (`dbutils.library.restartPython()`) and the re-run took seconds: copied=0, skipped=15.
 
 **Learned**
-- SAS URL flags are readable and diagnose the problem: sr (scope), sp (permissions), st/se (validity). Only sig is the secret. `AuthorizationPermissionMismatch` = signature OK, this operation not permitted — different from `Signature did not match`.
-- `with X as y:` needs the context manager protocol (`__enter__`/`__exit__`); not every object has it. The TypeError names the object and the protocol — the fix is exactly what the error implies.
-- A pinned %pip install is idempotent; "Requirement already satisfied" plus the restart note is normal, not an error.
-- MiB vs MB: 689.2 MiB = 722 MB decimal. Same bytes, different units — check units before calling a number wrong.
-- A one-time cell stays executed-and-abandoned: never re-run the SAS-store cell — the placeholder would overwrite the real secret. Generic tool warnings ("re-run before trusting output") can be wrong for one-time cells.
-- Expected runtime is a prediction too: a skip-only run must take seconds. Minutes elapsed on a seconds-expected run = something is stuck; a session restart clears it. Cancel is safe when an independent byte-level check proves the files are untouched.
+- SAS flags can be read: sr is the scope, sp the permissions, st and se the validity. Only sig is secret.
+- AuthorizationPermissionMismatch means the signature is fine but this operation is not allowed. It is different from "Signature did not match".
+- `with X as y` needs `__enter__` and `__exit__`. Not every object has them. The error names the object, and the fix is what it implies.
+- A pinned `%pip install` can run again safely. "Requirement already satisfied" plus the restart note is normal.
+- MiB and MB are different units. 689.2 MiB is 722 MB. Check units before calling a number wrong.
+- A one-time cell must never be re-run. Re-running the SAS-store cell would overwrite the real secret with the placeholder. A generic tool warning like "re-run before trusting output" can be wrong for such a cell.
+- Expected runtime is a prediction too. A skip-only run should take seconds. If it takes minutes, something is stuck, and a session restart clears it. Cancelling is safe when a byte-level check shows the files are untouched.
 
 **Mistakes to remember**
-- Waited 16 minutes before asking about the hung run. The expected-runtime instinct should have fired after the first minute.
-- Not mine, but the lesson is shared: the assistant assumed download_blob() was a context manager without checking. Assume nothing about an API; let the error tell the truth.
+- I waited 16 minutes before asking about the hung run. I should have asked after the first minute.
+- I accepted code that assumed download_blob() is a context manager, without testing it. Do not assume what an API object supports. Let the error tell me.
 
-**Still open**
-- Commit Step 3 + Step 4 notes to Git.
-- patterns.md additions grew: wrong-option-names-silently-ignored; not-every-object-is-a-context-manager; one-time cells never re-run; MiB vs MB; expected-runtime-as-a-signal.
-- Next chat (Step 5+): production/evidence copy notebook (re-runs as a 15-skip no-op by design), then the loads into the 14 raw tables, lineage columns, meta.file_registry, meta.load_log.
-- SAS token expires 30 Nov — the copy no longer needs it (files are landed), but nothing else should wait that long.
-- Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
-- D1 leftovers: skills checklist; patterns.md updates.
+**Still open (then)**
+- patterns.md: wrong option names are silently ignored, not every object is a context manager, one-time cells are never re-run, MiB vs MB, expected runtime as a signal.
+- Skills checklist.
 
-## 2026-11-15 — D2 Step 5 (production extract notebook)
+## 2026-11-15: D2 Step 5 (production extract notebook)
 
 **Done**
-- Agreed the design first: `notebooks/d2_extract`, 3 cells (profiling, pinned %pip, copy + enforced 15-file count). No widgets.
-- Ran it as the evidence run: copied=0 skipped=15, total files in landing=15, assert never fired — the production copy is a no-op by design, matching the Step 4 re-run exactly.
-- Prediction waived for this run (my call): the identical logic already ran twice in Step 4.
+- Agreed the design first: `notebooks/d2_extract` with 3 cells (profiling, pinned `%pip`, copy plus an enforced count of 15 files). No widgets.
+- Ran it as the evidence run: copied=0, skipped=15, 15 files in landing, assert never fired. The production copy is a no-op by design, the same as the Step 4 re-run.
+- I skipped the prediction for this run, because the same logic had already run twice in Step 4. This was my choice and it is against my own prediction rule, so I do not repeat it for anything that writes.
 
 **Learned**
-- `spark.conf.get(key, default)` does NOT return the default when the config is unavailable on serverless — it still raises CONFIG_NOT_AVAILABLE. A default argument is not error handling; try/except is.
-- On serverless the clusterUsageTags configs don't exist at all. For "who ran this", `SELECT current_user()` works everywhere.
-- A pinned install can DOWNGRADE: the fresh session had 12.29.0 preinstalled, the pin took it to 12.22.0, pip printed a dependency-conflict warning (azure-storage-file-datalake wants >=12.29.0) — and the import still worked. Read the warning, judge the blast radius, don't panic.
-- The pip "you may need to restart the kernel" note is generic; the import in the next cell worked with no restart. (2nd generic-warning-can-be-wrong case, after the one-time-cell one.)
+- `spark.conf.get(key, default)` does not return the default when the config is unavailable on serverless. It still raises CONFIG_NOT_AVAILABLE. A default argument is not error handling. try/except is.
+- On serverless, the clusterUsageTags configs do not exist. For "who ran this", `SELECT current_user()` works.
+- A pinned install can downgrade. The fresh session had 12.29.0, the pin installed 12.22.0, and pip warned about a dependency conflict (azure-storage-file-datalake wants 12.29.0 or newer). The import still worked. Read the warning and judge how much it affects me.
+- The pip "you may need to restart" note is generic. The import worked without a restart. This is the second time a generic warning was wrong, after the one-time-cell case.
 
 **Mistakes to remember**
-- The profiling cell assumed clusterUsageTags exist — it broke on the first run on serverless. Same rule as Step 4's context-manager bug: test the API assumption, don't carry it over from classic clusters.
+- The profiling cell assumed clusterUsageTags exist, and it broke on the first serverless run. Same rule as the Step 4 bug: test an API assumption, do not carry it over from classic clusters.
 
-**Still open**
-- Commit d2_extract + Step 5 notes to Git.
-- Step 6: the loads — Auto Loader for CSVs, COPY INTO for Excel, into the 14 raw tables; lineage columns _file_id/_row_num/_ingested_at; meta.file_registry; meta.load_log; refuse part-1-without-part-2.
-- patterns.md additions: conf.get-default-does-not-protect; pinned-install-can-downgrade.
-- learn practice cleanup at end of D2 (d2_excel_test, _test2, _test3, Practice set.xlsx); skills checklist.
+**Still open (then)**
+- patterns.md: conf.get default does not protect, a pinned install can downgrade.
+- Skills checklist.
 
 ## D2 Steps 6 to 11 (dates: fill in)
 
