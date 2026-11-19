@@ -226,8 +226,86 @@
 - Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
 - D1 leftovers: skills checklist; patterns.md updates.
 
+## 2026-11-15 — D2 Step 5 (production extract notebook)
 
+**Done**
+- Agreed the design first: `notebooks/d2_extract`, 3 cells (profiling, pinned %pip, copy + enforced 15-file count). No widgets.
+- Ran it as the evidence run: copied=0 skipped=15, total files in landing=15, assert never fired — the production copy is a no-op by design, matching the Step 4 re-run exactly.
+- Prediction waived for this run (my call): the identical logic already ran twice in Step 4.
 
+**Learned**
+- `spark.conf.get(key, default)` does NOT return the default when the config is unavailable on serverless — it still raises CONFIG_NOT_AVAILABLE. A default argument is not error handling; try/except is.
+- On serverless the clusterUsageTags configs don't exist at all. For "who ran this", `SELECT current_user()` works everywhere.
+- A pinned install can DOWNGRADE: the fresh session had 12.29.0 preinstalled, the pin took it to 12.22.0, pip printed a dependency-conflict warning (azure-storage-file-datalake wants >=12.29.0) — and the import still worked. Read the warning, judge the blast radius, don't panic.
+- The pip "you may need to restart the kernel" note is generic; the import in the next cell worked with no restart. (2nd generic-warning-can-be-wrong case, after the one-time-cell one.)
+
+**Mistakes to remember**
+- The profiling cell assumed clusterUsageTags exist — it broke on the first run on serverless. Same rule as Step 4's context-manager bug: test the API assumption, don't carry it over from classic clusters.
+
+**Still open**
+- Commit d2_extract + Step 5 notes to Git.
+- Step 6: the loads — Auto Loader for CSVs, COPY INTO for Excel, into the 14 raw tables; lineage columns _file_id/_row_num/_ingested_at; meta.file_registry; meta.load_log; refuse part-1-without-part-2.
+- patterns.md additions: conf.get-default-does-not-protect; pinned-install-can-downgrade.
+- learn practice cleanup at end of D2 (d2_excel_test, _test2, _test3, Practice set.xlsx); skills checklist.
+
+## D2 Steps 6 to 11 (dates: fill in)
+
+**Done**
+- Designed the load on paper first: rules for every case, then the tool and the hand-off.
+- Built etl/registry.py, load_log.py, load_csv.py, load_xlsx.py with tests, and notebook d2_load with a job.
+- Loaded 15 files into 14 raw tables: 3,581,451 rows. A re-run skipped 15 and loaded 0.
+- Built the checks in run_all.py (drift, orphan, registered-has-loaded-row, loaded-rows-positive), broke each once, and got 34 of 34 passed on the job run.
+- Cleaned the learn catalog: 39 tables and 13 volume items.
+
+**Learned**
+- The registry decides, and the log only records. Content (the hash) is the identity, the path is only where I saw it.
+- ACID applies to one commit, not to the whole pipeline. That is why I need a crash table and checks for the gaps between write, register and log.
+- Raw is text so that no value can fail a cast or turn into NULL. The cost is that typing moves to stg.
+- Auto Loader needs the folder as the load path. pathGlobFilter limits it to one file. An exact file path failed.
+- monotonically_increasing_id on a stream needs foreachBatch.
+- Errors become data: each check catches its own errors, so one broken check cannot hide the others.
+- missing = expected minus actual, extra = actual minus expected, type = compare only names in both.
+- Expected columns are typed separately, not read from the table. Otherwise the check would compare the table with itself.
+- Break a check by changing the input, and print counts before and after to prove it changed.
+- LEFT ANTI JOIN finds rows with no partner.
+- A job reads the workspace Git folder, so edit a job-read file through a _new file.
+- A passing check that never failed has proven nothing.
+
+**Mistakes to remember**
+- Ledger prediction counted columns instead of rows.
+- Pasted a generator script into a migration.
+- Retyped a long cell and dropped a space. Typed /VOlumes.
+- Chunked hash prediction was wrong.
+- Said "delete" for the orphan without asking what else remembers the load.
+- Thought "important" means "belongs in Git".
+- Pasted the unfixed test file twice, and pasted the new test file below the old one.
+- Asked "do I need to understand this?" instead of saying DN.
+- Break-it test had a typo and removed nothing.
+- Forgot the import cell after a restart, and forgot the sys.path line (ModuleNotFoundError).
+- Made up table names in CSV_TARGETS. Typed lkp_transactions_group_v2 wrong.
+- Used monotonically_increasing_id on a stream without checking.
+- Left <you> in a sys.path line.
+- Forgot two import lines in load_xlsx.py.
+- Said "3 or more rows" cannot be checked, and "all the rows" is not a number.
+- Confused skipped and refused.
+- Put a constant below the function that uses it as a default.
+- Mixed up reading files from landing with writing rows into dld.raw.
+- Counted files (15) and tables (14) as the same number, twice.
+- Listed "half-loaded rows" and "different value type" as drift rules, and missed nullability.
+- Asked whether to edit run_all.py directly.
+- Wrote the type rule backwards, and gave a wrong reason for the unfiltered table_name query.
+- Counted 4 columns for lkp_areas_v2 by carrying a number over (real 5).
+- Pasted a print line into a code file.
+- Several predictions missing, after the run, or with a blank reason.
+- Predicted 1 row for a job that adds 34 (counted runs, not rows).
+- Wrote "14 new rows, 18 passed", which contradicts itself.
+- Predicted 39 tables left after a cleanup that drops all (the answer was 0).
+- Gave "because the task asked" as the reason raw is text. That is authority, not engineering.
+- Mixed the load log and the split-file group check into the registry decision.
+- Found that decisions.md still held D2-007 and D2-008, which contradict all-STRING.
+
+**Still open**
+- Explain-back for registry, order of steps, collect-then-raise. Genie tasks G1, G3 and G4. Skills checklist. Topic 5 note ("separate catalog" is wrong, D2 is inside dld). Reword and commit d2_extract and the notes.
 
 
 

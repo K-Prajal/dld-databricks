@@ -308,51 +308,162 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Accepted risk:** a typo'd filename would fail with `BlobNotFound` naming the path. Did not happen: all 15 copied and byte-verified (722,684,422 bytes for the transactions file).
 - **Verified:** first run copied=15 skipped=0 (1.88 GB); immediate re-run copied=0 skipped=15 — idempotent, per the brief's re-run rule.
 
+## D2-011: The production extract is a notebook, run as a deliberate no-op
+- **Date:** 2026-11-15 | **Status:** decided, created, evidence run executed
+- **Context:** Step 4 proved the copy logic in the scratch notebook and the 15 files are already in landing, byte-verified. The brief's deliverable is the copy in production form with evidence.
+- **Decision:** `notebooks/d2_extract` holds the production copy in 3 cells: profiling (fails fast if `dld.raw.landing` is missing), pinned `%pip install azure-storage-blob==12.22.0` (rule A11), and the D2-010 copy cell ending in an ENFORCED done-when: `assert` exactly 15 data files in landing. Landing already holds the files, so the correct production run is a no-op by design: copied=0 skipped=15.
+- **Rejected:** widgets (nothing to parameterize — the 15 paths and the landing location are fixed by the brief; the widgets rule starts at the load step). A separate etl/copy module (the brief names etl/registry.py, load_csv.py, load_xlsx.py — no copy module).
+- **Verified (evidence run):** copied=0 skipped=15, total files in landing=15, assert never fired. Spark 4.2.0, serverless.
+- **Fixed en route:** the profiling cell read `spark.conf.get("spark.databricks.clusterUsageTags.sparkVersion", "unknown")` — on serverless the config is absent and conf.get(key, default) STILL raises CONFIG_NOT_AVAILABLE; the default argument does not protect. Guarded with try/except; the user now comes from `SELECT current_user()`. Second case this project of an API assumption that had to be tested, not assumed (after the context-manager one).
+- **Also measured:** a fresh session has azure-storage-blob 12.29.0 preinstalled; the pinned install downgrades to 12.22.0 and pip prints a dependency-conflict warning (azure-storage-file-datalake wants >=12.29.0). Install succeeded and the import worked with NO restart — the pip "you may need to restart" note is generic, not a requirement.
 
+## D2-012: Raw tables are all-STRING (supersedes D2-007 and the type part of D2-008)
+- **Date:** 2026-11-18 | **Status:** applied in 009_raw_csv_tables.sql and 010_raw_excel_tables.sql
+- **Context:** D2-007 says raw keeps inferred types and D2-008 sets inferColumnTypes true. I later chose all-STRING. I leave both untouched so the history stays honest.
+- **Decision:** every data column in the 14 raw tables is STRING. Lineage columns come last: _file_id STRING NOT NULL, _row_num BIGINT (nullable), _ingested_at TIMESTAMP NOT NULL. Raw tables are created only by migration.
+- **Why:** with text, no value can fail a cast or silently become NULL on load. Examples: the literal text 'null', number-like text, long decimals such as 1.1890000000000001. Raw stays a faithful copy of the file.
+- **Cost:** every typing and cleaning problem moves to stg.
+- **Still valid from D2-008:** Auto Loader for CSVs. Only the type inference is replaced.
+- **Rejected:** inferred types in raw. One malformed value could fail the load or change a column type.
+- **Verified:** NOT NULL on _file_id and _ingested_at checked in information_schema.columns. _row_num is nullable.
 
+## D2-013: The registry decides load, skip or refuse (four rules)
+- **Date:** 2026-11-18 | **Status:** applied in etl/registry.py, function decide. Table created by 007_file_registry.sql
+- **Decision:** the key is the relative path (relative_path cuts the root off). The identity is the SHA-256 of the content (file_sha256, 8 MB chunks). For each file:
+  1. path known, same hash: skip
+  2. path known, different hash: refuse (same name, changed content)
+  3. path new, hash already registered under another path: refuse (same content, other name)
+  4. path new, hash new: load
+- **Why:** content is the identity. A rename or copy cannot load the same data twice, and a changed file is never loaded silently.
+- **Related:** register_file runs only after a successful load and refuses a path already registered. The load log only records the outcome and never decides. _file_id on every row is the registry SHA-256.
+- **Rejected:** skipping by path only (a changed file would be skipped unseen). Using the load log as the gate (it is a record, not a rule). Auto Loader's checkpoint stays as a backup only.
 
+## D2-014: Loader per file type
+- **Date:** 2026-11-18 | **Status:** applied in etl/load_csv.py and etl/load_xlsx.py
+- **Decision:**
+  - CSV: Auto Loader, one stream per table, trigger availableNow. The load path is the FOLDER, and pathGlobFilter limits it to the planned files. An exact file path as the load path failed. This includes the three v1 CSVs (my choice, the PDF did not say).
+  - CSV_TARGETS maps file to table. A CSV not in the map is refused.
+  - _row_num for CSV is monotonically_increasing_id() inside foreachBatch. _file_id is a lookup of _metadata.file_path in a path-to-hash map.
+  - _rescued_data is dropped in the CSV write. Accepted risk.
+  - Excel: COPY INTO with FILEFORMAT = EXCEL (XLSX_TARGETS). The header names in the file's first row must match the table columns as a set. The header row comes in as data and is deleted by its values afterwards. _row_num starts at 1. Checked on all 7 COPY INTO files.
+  - The Strict OOXML file (extract-1 sale index) is read with zipfile and xml.etree (STRICT_TARGETS). Its header must equal the table columns in the same order. read_strict_sheet is pure Python and load_strict_file is the Spark part.
+  - An .xlsx not in the maps is refused and logged. The run fails at the end.
+  - run_xlsx_load merges the maps once. load_one picks the loader by path.
+  - Failure unit: CSV is a table (both transactions_v2 parts fail together). Excel is a file.
+- **Why:** Auto Loader remembers files in a checkpoint and COPY INTO re-scans, so the 722 MB file settles the CSV choice. COPY INTO FILEFORMAT = EXCEL works on serverless (verified 5 Nov). openpyxl is not available.
+- **Rejected:** merging the two transactions parts into one file. Reading Excel with Python, because openpyxl is not available.
+- **Big-file test:** transactions_v1, 1,181,158 rows, 1 micro-batch, 22 seconds.
 
+## D2-015: Split-file rule (transactions_v2)
+- **Date:** 2026-11-18 | **Status:** applied in registry.py, check_groups
+- **Decision:** the two parts stay two files and load into one table. check_groups uses file names only. PART_PATTERN reads a 4-digit part number, and EXPECTED_PARTS says how many parts a stem needs (extract-2/transactions_2026-08-21_18-30-31 needs 2, any other stem needs 1). A group with a wrong file count or a gap in part numbers is refused as a whole, so part 1 without part 2 never loads.
+- **Order in plan_files:** target map first, then check_groups, then the hash and decide. It is a different gate from the registry. The Excel plan has no group gate.
+- **Why:** half a transactions table is worse than none.
+- **Known limit:** the rule trusts file names. It cannot see inside the files.
 
+## D2-016: Order of steps and what a crash leaves behind
+- **Date:** 2026-11-18 | **Status:** applied in the loaders
+- **Decision:** per file (CSV: per table): guard, write, count, register, log.
+  1. Guard: count rows in the target table with this file's hash as _file_id. If any exist, raise RuntimeError and refuse. The same guard is in load_csv_file, load_xlsx_file and load_strict_file.
+  2. Write.
+  3. Count rows once, fresh, by _file_id. 0 rows is refused and not registered.
+  4. Register.
+  5. Log the loaded row.
+- **Why:** the registry is the gate, so it is written only after a confirmed count above 0. The log is written last because it only records.
+- **Crash table:**
 
+| Crash point | What is left | Caught by |
+|---|---|---|
+| During the write | partial rows, file not registered | guard refuses next run, orphan check flags rows |
+| Between write and register | full rows, file not registered | guard refuses next run, orphan check flags rows |
+| Between register and log | registered file with no loaded row | check: registered file has a loaded row (next load run skips the file) |
 
+- **Two orphan layers:** the loader guard looks at rows with this file's hash before the write. check_orphans in run_all.py looks at any row whose _file_id is not a registered hash.
+- **Zero rows:** 0 rows after a planned load is refused, then the run fails. A loaded row is never written with 0.
+- **Note:** ACID covers one commit, not the whole pipeline. That is why the checks exist.
 
+## D2-017: Load log and the three ledger checks
+- **Date:** 2026-11-18 | **Status:** applied in etl/load_log.py and checks/run_all.py. Table created by 008_load_log.sql
+- **Decision:** load_log has run_id, file_name (the same relative path as the registry), target_table, status (loaded, skipped or refused), rows_loaded, logged_at, detail. Skipped and refused files are logged during planning. log_outcome rejects a bad status, and rejects rows_loaded other than 0 for any status except loaded.
+- **Checks:**
+  - orphan rows: a raw table has rows whose _file_id is not a file_hash in the registry. One dict per table. Uses LEFT ANTI JOIN and count, no collect.
+  - registered file with no loaded row. One dict.
+  - a loaded row with rows_loaded NULL or 0 or less. One dict.
+- **Rule:** the orphan check fails and refuses. It never deletes automatically.
+- **Facts:** file_registry holds 15 files. load_log holds 45 rows, every file has a loaded row and the rest are skipped. A re-run gives 15 skipped and 0 rows.
+- **Rule 11:** rows in meta tables are never deleted and never receive test rows.
 
+## D2-018: The d2_load job and its notebook
+- **Date:** 2026-11-18 | **Status:** applied
+- **Decision:** one notebook task, Source Workspace, path dld-databricks/notebooks/d2_load, serverless, retries off, "Enable serverless auto-optimization" unticked, no trigger, Performance optimized on. Two JOB-level parameters: landing_root=/Volumes/dld/raw/landing and checkpoint_root=/Volumes/dld/raw/checkpoints. Table names are constants, never parameters.
+- **Notebook:** three code cells. The first collects every problem and raises once before any write. run_id is made inside the notebook (uuid4). The last cell raises if any file failed.
+- **Verified:** the etl import works in a job without sys.path, and job parameters reach the notebook.
+- **Why retries are off:** same reason as D1-024. A deterministic failure only repeats and adds duplicate evidence.
+- **Record:** a job is not in Git, so this entry is its record. The run_checks job (D1-023, D1-024) is unchanged.
 
+## D2-019: Drift check and error handling in checks
+- **Date:** 2026-11-18 | **Status:** applied in checks/run_all.py
+- **Decision:** expected names and columns are constants typed by me and never read from the tables. The migration file is the second witness (option A). Constants: LINEAGE_TYPES (one dict), NOT_NULL_COLUMNS (one list), RAW_DATA_COLUMNS (14 entries, 395 data columns, copied exactly from 009 and 010 including the source typos parent_parmits_id and paricipant_name_en).
+- **Rules:**
+  1. missing = expected minus actual
+  2. extra = actual minus expected
+  3. type: for a name in both, a finding if the expected type differs from the actual (STRING, LONG, TIMESTAMP)
+  4. _file_id and _ingested_at must have is_nullable NO
+- **Details:** a missing table is ONE finding and the check goes on. check_raw_drift returns a list of 14 four-key dicts and main uses extend. Actual columns come from dld.information_schema.columns filtered by table_schema AND table_name, one table at a time. Without the table_name filter, rule 2 fires on a correct warehouse. information_schema keeps the migration's column case (transactions_daily stays UPPERCASE) and spells bigint as LONG.
+- **Not drift:** half-loaded rows. The orphan check handles them.
+- **Error handling:** every check catches its own errors into data (could_not_run). A RuntimeError from the ledger check is a finding and any other error is "could not run". Both give passed False and the run continues. main runs everything, writes all rows, then raises. One run writes 34 rows (4 + 14 + 14 + 1 + 1).
+- **check_drift (D1)** stays hardcoded to dld.meta.check_run on purpose.
 
+## D2-020: How every new check was broken once
+- **Date:** 2026-11-18 | **Status:** done
+- **Drift:** the EXPECTED side was changed in memory, never a real table.
+- **Ledger-side checks:** session-only temp views (fake registry without Buildings.csv, fake log without Projects.csv loaded, fake log with Developers.csv rows set to 0) were passed through function defaults. Counts were printed first (registry 15 to 14, log 45 to 44, zero-row 1) to prove the input changed.
+- **Results:** the orphan check failed only buildings_v1 (190,573 rows), check 2 named Projects.csv and check 3 named Developers.csv. Nothing was created in dld.
+- **Healthy proof:** the run_checks job added 34 rows and 34 passed.
 
+## D2-021: Safe-edit order and Genie rule
+- **Date:** 2026-11-18 | **Status:** agreed
+- **Job-read files:** never paste new code straight into checks/run_all.py. Create checks/run_all_new.py, paste the full file, test from d2_scratch with importlib.reload, copy into the real file, delete the _new file, commit only the real file, run the job once.
+- **Genie:** fact-finding only, in three levels. Accept (shows query and output). Glance (I read the raw output). Check (anything for decisions.md, a write to dld, or an interview). One Genie chat, with genie_log.txt in "dld scrathwork", never in Git.
 
+## D2-022: Learn catalog cleanup
+- **Date:** 2026-11-18 | **Status:** done
+- **Decision:** dropped 39 tables in learn.raw and 13 items in /Volumes/learn/raw/scratch_vol/. Names came from a listing with a guard assert, not from retyping. Kept demo/ and t5/ (contents unknown).
 
+## D2-023: Known gaps (accepted for D2)
+- Two new files with the same hash in one run both get "load".
+- register_file re-reads the registry, so two simultaneous runs could race (not verified).
+- Each CSV file is hashed twice.
+- If register_file or log_outcome raises after a good load, the run stops uncaught (both are outside the try). The guard and checks catch the leftover next run.
+- Orphan repair is more than deleting rows. Resetting the table's checkpoint and COPY INTO's loaded-file list are not verified.
+- Excel DELETE of the header row is not atomic with COPY INTO. It would also delete a data row identical to the header.
+- The CSV write drops _rescued_data silently.
+- Log and table counts come from the same load, so they cannot catch a doubled or missing row.
+- A wrong sql_dir in check_ledger gives a misleading "file is missing" message.
+- Cut from the slim list: NULL _row_num count per table, and log-versus-table count comparison.
+- The orphan check cannot tell a half-loaded file from a file registered and then removed from the registry.
+- The group check trusts file names only.
 
+## D2-024: Not verified
+- How all-STRING columns work with COPY INTO for Excel. Likely because 010 pre-creates the STRING tables, but I have not proven it.
+- Quoted line breaks in the big CSVs (low priority, the transactions_v2 count matched).
+- Arabic text and number-like text in the 6 new Excel tables.
+- Whether a glob that matches nothing raises.
+- Whether DELETE or a repair clears COPY INTO's loaded-file list.
+- How a job treats a widget the notebook also creates.
+- Whether .pytest_cache is git-ignored.
+- Why Performance optimized showed Off before the task existed and On after.
+- Whether list_migrations on a missing folder returns an empty list.
 
+## D2-025: Row counts measured (not trusted from the PDF)
+- Total 3,581,451 rows across 14 tables. buildings_v1 190,573, buildings_v2 255,976, developers_v1 1,474, developers_v2 2,346, lkp_areas_v2 301, lkp_transaction_groups_v2 3, permits_v2 174,007, projects_v1 2,041, projects_v2 3,039, sale_index_v1 151, sale_index_v2 159, transactions_daily 31, transactions_v1 1,181,158, transactions_v2 1,770,192.
+- Later cleaning for stg: literal 'null' text in both sale index tables, rename daily columns to common names, lowercase, long decimal text.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+## D2-026: Status updates to earlier entries (history left unedited)
+- **Date:** 2026-11-19
+- D2-002: the real SAS was stored in scope dld, key sas_url, in Step 4.
+- D2-003: no longer parked. A fresh Read-only link from my mentor worked (see D2-010).
+- D2-005: the names-vs-types question is closed by D2-012 (all-STRING).
+- D2-007: superseded by D2-012.
+- D2-008: Auto Loader for CSVs still stands. inferColumnTypes true is superseded by D2-012.
+- The SAS expires on 30 Nov. The copy no longer needs it.

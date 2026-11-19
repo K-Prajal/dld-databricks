@@ -1,148 +1,133 @@
-# Patterns I reuse (D1)
+# Cheat sheet
 
-Look things up here freely. Drilling them from memory is the goal, not guessing.
+Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts.
 
-## SQL
-**1. Insert one row (explicit column list)**
-```sql
-INSERT INTO dld.meta.schema_migration (file_name, file_hash, applied_at)
-VALUES ('001_x.sql', 'abc', current_timestamp());
-```
-Remember: column list always, strings in single quotes.
+## Part A: what each command does
 
-**2. Delete safely: preview first, then delete with the same WHERE**
-```sql
-SELECT * FROM t WHERE col = 'x';
-DELETE FROM t WHERE col = 'x';
-```
-Remember: no WHERE deletes every row.
+### SQL
+| Goal | Command |
+|---|---|
+| Insert one row | `INSERT INTO t (a, b) VALUES ('x', 'y');` |
+| Delete safely | `SELECT * FROM t WHERE c = 'x';` then `DELETE FROM t WHERE c = 'x';` (no WHERE deletes all) |
+| Create a table | `CREATE TABLE IF NOT EXISTS t (a STRING NOT NULL, b TIMESTAMP);` (does nothing if it exists) |
+| Versions of a table | `DESCRIBE HISTORY t;` (UTC times) |
+| Old data | `SELECT * FROM t VERSION AS OF 3;` |
+| Managed or external | `DESCRIBE EXTENDED t;` (Type row) |
+| Drop | `DROP TABLE t;` (managed: files go too. External: files stay) |
+| Column names, types, nullability | `SELECT column_name, data_type, is_nullable FROM dld.information_schema.columns WHERE table_schema = 'raw' AND table_name = 'x';` |
+| Rows with no partner | `SELECT ... FROM a LEFT ANTI JOIN b ON a.k = b.k` |
+| List schemas, volumes | `SHOW SCHEMAS IN dld;` and `SHOW VOLUMES IN dld.raw;` |
 
-**3. Create a table with rules**
-```sql
-CREATE TABLE IF NOT EXISTS dld.meta.schema_migration (
-    file_name  STRING    NOT NULL,
-    file_hash  STRING    NOT NULL,
-    applied_at TIMESTAMP NOT NULL
-);
-```
+### PySpark
+| Goal | Command |
+|---|---|
+| Run SQL | `spark.sql("...")` returns a lazy DataFrame, `.show()` runs it |
+| Small result to Python | `.collect()` (tiny tables only, never a whole table) |
+| Value parameters | `spark.sql("... WHERE c = :name", args={"name": v})` (values only, never table names) |
+| Small DataFrame | `spark.createDataFrame(rows, "a STRING, b INT")` |
+| Temp view (session only) | `df.createOrReplaceTempView("v")` |
+| Write | `df.write.mode("append").saveAsTable("c.s.t")` |
+| Count rows | `spark.table("c.s.t").count()` |
+| Join, anti | `a.join(b, "k", "left_anti")` |
+| File of a row | `_metadata.file_path` |
+| Unique number per row | `monotonically_increasing_id()` (inside foreachBatch on a stream) |
 
-**4. History and time travel**
-```sql
-DESCRIBE HISTORY t;        -- one row per version (times are UTC)
-DESCRIBE EXTENDED t;       -- shows Type: MANAGED or EXTERNAL
-SELECT * FROM t VERSION AS OF 3;
-DROP TABLE t;              -- managed: files go too. External: files stay.
-```
+### Auto Loader (CSV)
+| Piece | What it does |
+|---|---|
+| `spark.readStream.format("cloudFiles")` | start the stream |
+| `cloudFiles.format = csv` | the file type |
+| `cloudFiles.schemaLocation` | where Auto Loader keeps the schema |
+| `.load(folder)` | the FOLDER, never an exact file path |
+| `pathGlobFilter` | limits the folder to one file name |
+| `checkpointLocation` | where it remembers processed files |
+| `trigger(availableNow=True)` | process what is there, then stop |
+| `foreachBatch(fn)` | run batch-only code on each micro-batch |
 
-## PySpark
-**5. Run SQL from Python**
-```python
-df = spark.sql("SELECT * FROM t")      # returns a DataFrame, lazy
-df.show()                               # action: runs it
-rows = df.collect()                     # list of Row objects (tiny tables only)
-```
+### COPY INTO (Excel)
+| Piece | What it does |
+|---|---|
+| `FILEFORMAT = EXCEL` | the file type, works on serverless |
+| `FORMAT_OPTIONS` | read rules for the source (`headerRows`) |
+| `COPY_OPTIONS` | write rules for the target (`mergeSchema`) |
+| Wrong option name | fails silently, so check the option list first |
 
-**6. Named parameters (values only, never table names)**
-```python
-spark.sql("SELECT * FROM t WHERE c = :name", args={"name": "004_meta.sql"})
-```
-Remember: the dictionary KEY is the placeholder name, the VALUE is the data.
+### Python
+| Goal | Command |
+|---|---|
+| Hash a file in chunks | `h = hashlib.sha256()`, loop `f.read(n)`, `h.update(chunk)`, `h.hexdigest()` |
+| List files in order | `sorted(Path(folder).glob("*.sql"))` |
+| Stop loudly | `raise RuntimeError("what went wrong")` |
+| Set and dict comprehension | `{p.name for p in files}` and `{r["k"]: r["v"] for r in rows}` |
+| Part number from a name | `re.compile(r"^(.*)_(\d{4})\.[^./]+$")` |
+| Import my module | `sys.path.append("/Workspace/Users/<you>/dld-databricks")`, then import |
+| Reload after editing | `importlib.reload(module)` |
 
-**7. Build a small DataFrame**
-```python
-df = spark.createDataFrame([("a", "h1")], "file_name STRING, file_hash STRING")
-```
-```python
-from pyspark.sql.types import StructType, StructField, StringType
-schema = StructType([StructField("file_name", StringType(), False)])  # name, type, nullable
-```
-
-**8. Temp view and write**
-```python
-df.createOrReplaceTempView("tmp_name")
-df.write.mode("append").saveAsTable("dld.raw.some_table")
-```
-Modes: errorifexists (default), append, overwrite, ignore.
-
-## Python
-**9. Hash a file's raw bytes**
-```python
-import hashlib
-from pathlib import Path
-digest = hashlib.sha256(Path(p).read_bytes()).hexdigest()   # 64 hex chars
-```
-
-**10. List files in order**
-```python
-sorted(Path(folder).glob("*.sql"))      # Path objects; .name is the file name
-```
-
-**11. Stop loudly**
-```python
-if a != b:
-    raise RuntimeError("what went wrong")
-```
-
-**12. Comprehensions**
-```python
-names = {p.name for p in files}                                  # set
-d = {row["file_name"]: row["file_hash"] for row in rows}         # dict
-```
-
-**13. Import my module from a notebook, and reload after editing**
-```python
-import sys; sys.path.append("/Workspace/Users/<me>/dld-databricks")
-import importlib, etl.migrate; importlib.reload(etl.migrate)
-from etl.migrate import main
-```
-
-## pytest
-**14. A test file header and basic tests**
+### pytest
 ```python
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
-from etl.migrate import check_migration
 
-def test_something_clear():
+def test_name(tmp_path):
     assert result == expected
 
-def test_error_is_raised():
+def test_error():
     with pytest.raises(RuntimeError):
-        function_that_should_fail()
-
-def test_with_temp_folder(tmp_path):      # tmp_path = fresh empty folder
-    f = tmp_path / "a.sql"
-    f.write_text("CREATE SCHEMA a;")
+        function_that_fails()
 ```
 
-## Files I create
-`.gitattributes` contains: `*.sql text eol=lf`
+### Check pattern (four-key dict)
+```python
+def check_x(spark):
+    try:
+        passed = not missing
+        return {"check_name": "x", "target": "t", "passed": passed, "detail": None}
+    except Exception as e:
+        return {"check_name": "x", "target": "t", "passed": False, "detail": "could not run: " + str(e)}
+```
 
-## Mistakes I actually made (read these twice)
-- Typed `not in` instead of `in`, which switched off every check.
-- Put `return` inside a loop, which stopped after the first item.
-- Wrote a path or a variable name inside quotes, so it was treated as text.
-- Passed the column name instead of the value as a parameter.
-- Forgot `.show()` on `spark.sql(...)`, so nothing ran.
-- Named a variable `set`, which hides Python's built-in.
-- Test had its own copy of the function, so it never tested the real code.
-- Expected `;` in split results, but the splitter removes it.
-- Ran test SQL on the real ledger table.
+## Part B: where to look when stuck
 
-## Daily recall drill (10 minutes)
-Pick patterns by number. Write each from memory, then check, then mark it.
+| Problem | Look here |
+|---|---|
+| "Applied" but object looks wrong | `DESCRIBE TABLE`, `information_schema.columns`, `SHOW CREATE TABLE` (DESCRIBE does not show NOT NULL) |
+| Need the type or nullability of a column | `information_schema.columns` (bigint shows as LONG) |
+| What changed in a table and when | `DESCRIBE HISTORY` |
+| Job failed or retried | Jobs run history. Check "Launched: By retry scheduler" |
+| What did the checks say | `dld.meta.check_run`, filter by run_id |
+| Which file loaded, skipped or refused | `dld.meta.load_log` |
+| Which files are known | `dld.meta.file_registry` |
+| Which migrations ran | `dld.meta.schema_migration` |
+| Rows I cannot trace to a file | orphan check, LEFT ANTI JOIN on `_file_id` |
+| ModuleNotFoundError in scratch | the sys.path line after a restart |
+| Edited module not used | `importlib.reload` |
+| Option has no effect | wrong option name (silently ignored) |
+| Secret check | compare with `==`, never print |
+| Error message | read it in full, it often contains the fix |
+| Unsure about Databricks behaviour | search the docs, or write "not verified" |
+| Download or skip run takes minutes | expected runtime is a prediction, restart the session |
+| SAS problem | read the link flags: `sp` permissions, `sr` scope, `st` and `se` validity |
 
-| Day | Patterns | Result |
-|---|---|---|
-| 1 | 1, 2, 5 | |
-| 2 | 6, 9, 11 | |
-| 3 | 3, 12, 14 | |
-| 4 | 1, 2, 5 (repeat) | |
-| 5 | 7, 8, 10 | |
-| 6 | 4, 13 | |
-| 7 | 6, 9, 14 (repeat) | |
-| 10 | Whatever I got wrong before | |
+## Part C: shortcuts and rules that save time
 
-If I got one wrong, it goes back into the next day's list.
+- Work backwards from the final table, list every case as a rule, name the tool and the hand-off, then code.
+- Prediction with a reason before anything that writes.
+- Break every new check once. Change the input, not a real table, and print counts before and after.
+- Run all checks, record everything, then fail.
+- Collect all problems, then raise once.
+- Errors become data inside a check, so one failure cannot hide the others.
+- One dict per object (a list), so a bad table cannot hide the others.
+- Edit a job-read file through a `_new` file, test by import, then copy.
+- Take object names for a cleanup from a listing, with a guard assert. Do not retype them.
+- A temp view passed through a function default makes a safe fake input.
+- Constants go above the functions that use them as defaults.
+- Expected values are typed separately, never read from the thing they check.
+- Never edit an applied migration. Fix forward.
+- Never touch rows in `meta` tables.
+- Three-part names in anything unattended.
+- Never `collect()` or `toPandas()` a whole table.
+- Never print or store the SAS. Use the secret scope.
+- Only code goes to Git. Check the changed-files list before every commit.
+- UTC is 5.5 hours behind IST.
