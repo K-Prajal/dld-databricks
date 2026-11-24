@@ -2,17 +2,13 @@ import uuid
 from datetime import datetime
 from etl.migrate import list_migrations, get_applied, verify_applied
 
-# Expected objects and columns
 EXPECTED_SCHEMAS = ["raw", "stg", "core", "mart", "meta"]
-# Both live in dld.raw
 EXPECTED_VOLUMES = ["landing", "checkpoints"]
-# DESCRIBE TABLE shows lowercase types
 EXPECTED_COLUMNS = {
     "run_id": "string", "checked_at": "timestamp", "check_name": "string",
     "target": "string", "passed": "boolean", "detail": "string",
 }
 
-# Constants for the raw drift check (decisions 52 to 54)
 LINEAGE_TYPES = {"_file_id": "STRING", "_row_num": "LONG", "_ingested_at": "TIMESTAMP"}
 NOT_NULL_COLUMNS = ["_file_id", "_ingested_at"]
 RAW_DATA_COLUMNS = {
@@ -32,11 +28,32 @@ RAW_DATA_COLUMNS = {
     "sale_index_v2": ["all_monthly_index", "all_monthly_price_index", "all_quarterly_index", "all_quarterly_price_index", "all_yearly_index", "all_yearly_price_index", "first_date_of_month", "flat_monthly_index", "flat_monthly_price_index", "flat_quarterly_index", "flat_quarterly_price_index", "flat_yearly_index", "flat_yearly_price_index", "villa_monthly_index", "villa_monthly_price_index", "villa_quarterly_index", "villa_quarterly_price_index", "villa_yearly_index", "villa_yearly_price_index", "load_timestamp"],
 }
 
-# Constants for the ledger-side checks (registry and load log)
 REGISTRY_TABLE = "dld.meta.file_registry"
 LOG_TABLE = "dld.meta.load_log"
 
-# Shared helper: a check that cannot run becomes a failed result
+DIM_KEYS = {
+    "dld.core.dim_area": "area_id",
+    "dld.core.dim_developer": "developer_id",
+    "dld.core.dim_project": "project_id",
+    "dld.core.dim_building": "property_id",
+}
+SENTINEL_KEYS = (-1, -2)
+DANGLING_LINKS = [
+    ("dld.core.dim_project", "area_id", "dld.core.dim_area", "area_id"),
+    ("dld.core.dim_project", "developer_id", "dld.core.dim_developer", "developer_id"),
+    ("dld.core.dim_building", "project_id", "dld.core.dim_project", "project_id"),
+    ("dld.core.dim_building", "area_id", "dld.core.dim_area", "area_id"),
+]
+CROSSWALK_TABLE = "dld.core.area_crosswalk"
+DAILY_TABLE = "dld.raw.transactions_daily"
+DAILY_AREA_COLUMN = "AREA_EN"
+ALLOWED_RUNGS = (0, 1, 2, 3, 4, 5)
+BRIDGE_KEYS = {
+    "dld.core.name_area_bridge": "area_id",
+    "dld.core.name_project_bridge": "project_id",
+    "dld.core.developer_name_bridge": "developer_id",
+}
+
 def could_not_run(check_name, target, error):
     return {
         "check_name": check_name,
@@ -100,7 +117,6 @@ def check_drift(spark):
         return could_not_run("check_run_schema", "dld.meta.check_run", e)
 
 def check_raw_drift(spark):
-    # One four-key dict per raw table. Only records findings, never raises.
     results = []
     for table, data_cols in RAW_DATA_COLUMNS.items():
         target = f"dld.raw.{table}"
@@ -140,7 +156,6 @@ def check_raw_drift(spark):
     return results
 
 def check_orphans(spark, registry=REGISTRY_TABLE):
-    # One dict per raw table: rows whose _file_id is not a registered file_hash.
     results = []
     for table in RAW_DATA_COLUMNS:
         target = f"dld.raw.{table}"
@@ -160,7 +175,6 @@ def check_orphans(spark, registry=REGISTRY_TABLE):
     return results
 
 def check_registered_has_loaded_row(spark, registry=REGISTRY_TABLE, log=LOG_TABLE):
-    # A registered file must have at least one load_log row with status loaded.
     try:
         rows = spark.sql(
             f"SELECT r.file_name FROM {registry} AS r "
@@ -178,7 +192,6 @@ def check_registered_has_loaded_row(spark, registry=REGISTRY_TABLE, log=LOG_TABL
         return could_not_run("registered_has_loaded_row", registry, e)
 
 def check_loaded_rows_positive(spark, log=LOG_TABLE):
-    # A loaded row with rows_loaded 0 or NULL is a finding (decision 29).
     try:
         rows = spark.sql(
             f"SELECT file_name FROM {log} "
@@ -194,7 +207,147 @@ def check_loaded_rows_positive(spark, log=LOG_TABLE):
     except Exception as e:
         return could_not_run("loaded_rows_positive", log, e)
 
-# Run all checks, record everything, then fail (Rule 4)
+def check_sentinel_rows(spark, dims=DIM_KEYS):
+    results = []
+    keys = ", ".join(str(k) for k in SENTINEL_KEYS)
+    for table, key in dims.items():
+        try:
+            found = spark.sql(
+                f"SELECT count(DISTINCT {key}) AS n FROM {table} WHERE {key} IN ({keys})"
+            ).first()["n"]
+            ok = found == len(SENTINEL_KEYS)
+            results.append({
+                "check_name": "sentinel_rows",
+                "target": table,
+                "passed": ok,
+                "detail": "ok" if ok else f"found {found} of {len(SENTINEL_KEYS)} sentinel keys",
+            })
+        except Exception as e:
+            results.append(could_not_run("sentinel_rows", table, e))
+    return results
+
+def check_duplicate_keys(spark, dims=DIM_KEYS):
+    results = []
+    for table, key in dims.items():
+        try:
+            row = spark.sql(
+                f"SELECT count(*) AS total, count(DISTINCT {key}) AS keys FROM {table}"
+            ).first()
+            extra = row["total"] - row["keys"]
+            results.append({
+                "check_name": "duplicate_keys",
+                "target": table,
+                "passed": extra == 0,
+                "detail": "ok" if extra == 0 else f"{extra} extra rows: {row['total']} rows, {row['keys']} keys",
+            })
+        except Exception as e:
+            results.append(could_not_run("duplicate_keys", table, e))
+    return results
+
+def check_dangling_keys(spark, links=DANGLING_LINKS, child_keys=DIM_KEYS):
+    results = []
+    for child, col, parent, parent_key in links:
+        target = f"{child}.{col}"
+        try:
+            own_key = child_keys[child]
+            n = spark.sql(
+                f"SELECT count(*) AS n FROM {child} AS c "
+                f"LEFT ANTI JOIN {parent} AS p ON c.{col} = p.{parent_key} "
+                f"WHERE c.{col} NOT IN (-1, -2)"
+            ).first()["n"]
+            sent = spark.sql(
+                f"SELECT count_if({col} = -1) AS unassigned, count_if({col} = -2) AS not_applicable "
+                f"FROM {child} WHERE {own_key} NOT IN (-1, -2)"
+            ).first()
+            tail = f"real rows with -1: {sent['unassigned']}, real rows with -2: {sent['not_applicable']}"
+            results.append({
+                "check_name": "dangling_keys",
+                "target": target,
+                "passed": n == 0,
+                "detail": f"{n} dangling; {tail}",
+            })
+        except Exception as e:
+            results.append(could_not_run("dangling_keys", target, e))
+    return results
+
+def check_crosswalk_no_null_area(spark, table=CROSSWALK_TABLE):
+    try:
+        n = spark.sql(f"SELECT count_if(area_id IS NULL) AS n FROM {table}").first()["n"]
+        return {
+            "check_name": "crosswalk_no_null_area",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows with NULL area_id",
+        }
+    except Exception as e:
+        return could_not_run("crosswalk_no_null_area", table, e)
+
+def check_crosswalk_names_total(spark, table=CROSSWALK_TABLE, daily=DAILY_TABLE, column=DAILY_AREA_COLUMN):
+    try:
+        names = spark.sql(f"SELECT count(*) AS n FROM {table}").first()["n"]
+        daily_names = spark.sql(f"SELECT count(DISTINCT {column}) AS n FROM {daily}").first()["n"]
+        return {
+            "check_name": "crosswalk_names_total",
+            "target": table,
+            "passed": names == daily_names,
+            "detail": f"crosswalk names {names}, distinct daily names {daily_names}",
+        }
+    except Exception as e:
+        return could_not_run("crosswalk_names_total", table, e)
+
+def check_crosswalk_rungs(spark, table=CROSSWALK_TABLE):
+    try:
+        allowed = ", ".join(str(r) for r in ALLOWED_RUNGS)
+        n = spark.sql(
+            f"SELECT count_if(rung IS NULL OR rung NOT IN ({allowed}) "
+            f"OR ((rung = 0) <> (area_id = -1))) AS n FROM {table}"
+        ).first()["n"]
+        return {
+            "check_name": "crosswalk_rungs",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows with a bad rung or rung 0 not matching area_id -1",
+        }
+    except Exception as e:
+        return could_not_run("crosswalk_rungs", table, e)
+
+def check_bridge_no_null_keys(spark, bridges=BRIDGE_KEYS):
+    results = []
+    for table, key in bridges.items():
+        try:
+            n = spark.sql(
+                f"SELECT count_if(name_key IS NULL OR {key} IS NULL) AS n FROM {table}"
+            ).first()["n"]
+            results.append({
+                "check_name": "bridge_no_null_keys",
+                "target": table,
+                "passed": n == 0,
+                "detail": "ok" if n == 0 else f"{n} rows with NULL name_key or {key}",
+            })
+        except Exception as e:
+            results.append(could_not_run("bridge_no_null_keys", table, e))
+    return results
+
+def check_bridge_n_keys(spark, bridges=BRIDGE_KEYS):
+    results = []
+    for table, key in bridges.items():
+        try:
+            n = spark.sql(
+                f"SELECT count(*) AS n FROM ("
+                f"SELECT name_key FROM {table} GROUP BY name_key "
+                f"HAVING count(DISTINCT {key}) <> min(n_keys) "
+                f"OR count(DISTINCT {key}) <> max(n_keys))"
+            ).first()["n"]
+            results.append({
+                "check_name": "bridge_n_keys",
+                "target": table,
+                "passed": n == 0,
+                "detail": "ok" if n == 0 else f"{n} names where n_keys differs from the real key count",
+            })
+        except Exception as e:
+            results.append(could_not_run("bridge_n_keys", table, e))
+    return results
+
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
     now = datetime.now()
@@ -204,6 +357,14 @@ def main(spark, sql_dir):
     results.extend(check_orphans(spark))
     results.append(check_registered_has_loaded_row(spark))
     results.append(check_loaded_rows_positive(spark))
+    results.extend(check_sentinel_rows(spark))
+    results.extend(check_duplicate_keys(spark))
+    results.extend(check_dangling_keys(spark))
+    results.append(check_crosswalk_no_null_area(spark))
+    results.append(check_crosswalk_names_total(spark))
+    results.append(check_crosswalk_rungs(spark))
+    results.extend(check_bridge_no_null_keys(spark))
+    results.extend(check_bridge_n_keys(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
     schema = "run_id string, checked_at timestamp, check_name string, target string, passed boolean, detail string"
