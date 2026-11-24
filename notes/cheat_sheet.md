@@ -17,6 +17,11 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | Column names, types, nullability | `SELECT column_name, data_type, is_nullable FROM dld.information_schema.columns WHERE table_schema = 'raw' AND table_name = 'x';` |
 | Rows with no partner | `SELECT ... FROM a LEFT ANTI JOIN b ON a.k = b.k` |
 | List schemas, volumes | `SHOW SCHEMAS IN dld;` and `SHOW VOLUMES IN dld.raw;` |
+| Count with a condition | `SELECT count_if(col = -1) FROM t;` |
+| Two date formats | `coalesce(try_cast(c AS DATE), try_to_date(c, 'dd-MM-yyyy'))` |
+| Column names per table in one row | `SELECT table_name, collect_list(column_name) FROM dld.information_schema.columns WHERE table_schema = 'core' GROUP BY table_name;` |
+| Real rows only (not sentinels) | `WHERE key NOT IN (-1, -2)` |
+| Dangling keys | `FROM child c LEFT ANTI JOIN parent p ON c.k = p.k WHERE c.k NOT IN (-1, -2)` |
 
 ### PySpark
 | Goal | Command |
@@ -62,6 +67,9 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | Part number from a name | `re.compile(r"^(.*)_(\d{4})\.[^./]+$")` |
 | Import my module | `sys.path.append("/Workspace/Users/<you>/dld-databricks")`, then import |
 | Reload after editing | `importlib.reload(module)` |
+| Function arguments | `inspect.signature(module.function)` |
+| Source the module really holds | `inspect.getsource(module.function)` |
+| Names in a module | `dir(module)` |
 
 ### pytest
 ```python
@@ -109,6 +117,10 @@ def check_x(spark):
 | Unsure about Databricks behaviour | search the docs, or write "not verified" |
 | Download or skip run takes minutes | expected runtime is a prediction, restart the session |
 | SAS problem | read the link flags: `sp` permissions, `sr` scope, `st` and `se` validity |
+| Code is correct but the table is wrong | the table was built before the patch: rebuild it, then re-measure |
+| A check detail count is 1 higher than my measured number | sentinel rows point at themselves: filter the child's own key with NOT IN (-1, -2) |
+| A real row is missing from a table | a "> 0" filter dropped a negative real id |
+| A check passes but I do not trust it | break it once with a TEMP VIEW and confirm it fails |
 
 ## Part C: shortcuts and rules that save time
 
@@ -131,3 +143,9 @@ def check_x(spark):
 - Never print or store the SAS. Use the secret scope.
 - Only code goes to Git. Check the changed-files list before every commit.
 - UTC is 5.5 hours behind IST.
+- After patching a build function, rebuild the table, then count again before writing any number in notes.
+- Sentinel rows (-1 unassigned, -2 not applicable) exist in every dimension. Exclude them when counting real rows.
+- "Real row" means NOT IN (-1, -2), never "> 0".
+- Compare a stored n_keys with the real count(DISTINCT key), not with itself.
+- Several break tests can run in one cell if each uses its own TEMP VIEW.
+- A check that compares with a live table fails when that table changes, which is the point.

@@ -303,7 +303,39 @@
 - Explain-back for registry, order of steps, collect-then-raise. Genie tasks G1, G3 and G4. Skills checklist. Topic 5 note ("separate catalog" is wrong, D2 is inside dld). Reword and commit d2_extract and the notes.
 
 
+## D3 Dimensions, crosswalk, bridges, checks (2026-11-24)
 
+**Done**
+- Built four dimensions in dld.core (dim_area, dim_developer, dim_project, dim_building) from the v2 tables, each with a -1 and a -2 sentinel row.
+- Built the area crosswalk (ladder of 5 rungs) and three name bridges. Migrations 011, 012 and 013.
+- Found that name_project_bridge was missing one project (2,944 keys instead of 2,945). The code was already correct. The table had been built before the patch. A rebuild fixed it.
+- Added 21 checks to run_all.py, broke each once with a TEMP VIEW, and ran the job: 55 rows, 0 failed.
+- Wrote D3-001 to D3-012 in decisions.md.
+
+**Learned**
+- A fixed function does not fix a table that was built earlier. Rebuild, then count again.
+- A "real row" filter must be NOT IN (-1, -2). "> 0" dropped a real project with a negative id.
+- Sentinel rows point at themselves, so a naive dangling-key count is 1 too high per link. Filter the child's own key.
+- A check detail is read later by someone else, so its numbers must match the notes.
+- n_keys must be compared with the real count(DISTINCT key), not with itself.
+- inspect.signature, inspect.getsource and dir(module) show what a module really holds.
+- In a diff, red is removed and green is added.
+- One break-test cell can use several TEMP VIEWS, one per check.
+- A break test must really break the check. Removing the -1 parent row would not have, because the check ignores -1 and -2 by design.
+
+**Mistakes to remember**
+- Predictions after the run, or with the output pasted, again.
+- Predicted 21 rows for the job run (counted new checks, not all checks). Real: 55.
+- Predicted every row would fail because the break tests ran. They used TEMP VIEWS in my session, so the job never saw them.
+- Gave "because we fixed it" as a reason.
+- Asked to skip predictions for the TEMP VIEW tests.
+
+**Still open**
+- 16,334 buildings name a project missing from projects_v2 (cause unknown).
+- 1 developer id exists in neither v1 nor v2.
+- Rung 5 untested. Arabic normalisation not verified. is_free_hold not profiled.
+- Explain-back: stale table vs correct code, "> 0" filter, sentinel inflation, TEMP VIEW break tests, n_keys check.
+- Skills checklist, patterns.md additions.
 
 
 

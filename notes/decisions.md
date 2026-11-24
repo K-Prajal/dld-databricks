@@ -467,3 +467,70 @@ each area of Dubai, and how does each area compare with the whole market?
 - D2-007: superseded by D2-012.
 - D2-008: Auto Loader for CSVs still stands. inferColumnTypes true is superseded by D2-012.
 - The SAS expires on 30 Nov. The copy no longer needs it.
+
+## D3-001: Dimensions are built from the v2 tables
+- **Date:** 2026-11-24 | **Status:** applied in etl/build_dims.py
+- **Decision:** dim_area, dim_developer, dim_project and dim_building come from the v2 raw tables. v1 is not used for buildings or projects.
+- **Why:** only 13 property_id values are shared between buildings_v1 and buildings_v2 (190,573 in v1, 255,976 in v2). The cause is not verified (id format or really separate id spaces).
+- **Rows (including -1 and -2):** dim_area 303, dim_developer 2,374, dim_project 3,041, dim_building 255,978. Duplicate keys and bad keys: 0 in every source.
+
+## D3-002: Missing keys use two sentinel rows
+- **Date:** 2026-11-24 | **Status:** applied (migration 011)
+- **Decision:** a blank child key maps to -2 (Not Applicable). A key that is present but missing from its dimension maps to -1 (Unassigned). Both rows exist in every dimension.
+- **Why:** it keeps "no project" apart from "unknown project".
+- **Measured:** buildings with project -2: 107,398. With -1: 16,334 (cause unknown). Projects with developer -1: 1, with -2: 2. Area -1 and -2: 0 for projects and buildings.
+
+## D3-003: dim_developer adds the v1-only developers
+- **Date:** 2026-11-24 | **Status:** applied
+- **Decision:** the 26 developer ids that exist only in developers_v1 are added. On overlap the v2 row wins.
+- **Measured:** v1 1,474, v2 2,346, both 1,448, v1-only 26, v2-only 898. Total 2,346 + 26 + 2 sentinels = 2,374.
+
+## D3-004: Two date formats for license_expiry_date
+- **Date:** 2026-11-24 | **Status:** applied
+- **Decision:** v2 dates are ISO and v1 dates are dd-MM-yyyy. The build uses coalesce(try_cast to date, try_to_date with dd-MM-yyyy) and reports non-blank source against parsed.
+- **Measured:** 2,223 non-blank in source, 2,223 parsed.
+
+## D3-005: Area crosswalk and review table
+- **Date:** 2026-11-24 | **Status:** applied (migration 012, etl/resolve_area.py)
+- **Decision:** core.area_crosswalk has one row per distinct raw area name (raw_name, area_id, rung, _built_at). An unresolved name gets area_id -1 and rung 0. meta.crosswalk_review (raw_name, suggested_area_id, distance, reason, _built_at) holds rows where rungs disagree or a fuzzy suggestion exists.
+- **Why:** the daily file has no area_id, so names must be resolved by a ladder of rules.
+
+## D3-006: Area ladder result on the daily file
+- **Date:** 2026-11-24 | **Status:** measured
+- **Result:** 20 distinct names. Rung 1 exact 4, rung 2 normalised 2, rung 3 master project in one area 8, rung 4 own project in one area 6, unassigned 0, review rows 0. The crosswalk was rebuilt after the last patch and gave the same tally.
+- **Break test:** a fake temp view caught 3 of 3 rung disagreements and skipped the agreeing row.
+- **Limit:** rung 5 (levenshtein, distance 5 or less) was never exercised on real data.
+
+## D3-007: Name bridges
+- **Date:** 2026-11-24 | **Status:** applied (migration 013, etl/build_bridges.py)
+- **Decision:** name_area_bridge, name_project_bridge and developer_name_bridge are keyed by a normalised name (lower, trim, & to and, collapsed spaces) with n_keys. n_keys above 1 means the name is ambiguous. The project bridge keeps area_id. Project names come only from buildings_v2.
+
+## D3-008: Bridge sizes
+- **Date:** 2026-11-24 | **Status:** measured twice (build output and my own query)
+- **Rows / names / ambiguous names:** area 602 / 599 / 3. Project 2,945 / 2,939 / 6. Developer 2,372 / 2,347 / 25.
+- **Gap:** 94 real projects have a blank project_name_en and get no bridge row.
+
+## D3-009: Real-row filters use NOT IN (-1, -2)
+- **Date:** 2026-11-24 | **Status:** applied
+- **Decision:** a filter for real rows uses NOT IN (-1, -2), never "> 0".
+- **Why:** one real project has a negative source id (-14590397, FIRST CENTRAL). "> 0" dropped it. The other three dimensions have 0 negative real ids.
+
+## D3-010: A fix is not finished until the table is rebuilt
+- **Date:** 2026-11-24 | **Status:** done
+- **Context:** after the D3-009 patch the project bridge still had 2,944 keys and First Central was missing. The code was correct. The table had been built before the patch.
+- **Decision:** after patching a build function, rebuild the table and re-measure before recording any number.
+- **Result:** rebuild gave 2,945 keys and First Central present.
+
+## D3-011: 21 new checks in checks/run_all.py
+- **Date:** 2026-11-24 | **Status:** applied, run_checks job run once
+- **Checks:** sentinel rows (4), duplicate keys (4), dangling keys (4), crosswalk no NULL area_id (1), crosswalk names equal distinct daily names (1), crosswalk rungs valid and rung 0 matches area_id -1 (1), bridge no NULL keys (3), bridge n_keys equals real key count per name (3).
+- **Dangling keys:** a child key missing from its parent, other than -1 and -2, fails the check. The detail counts -1 and -2 only for real child rows. The sentinel rows point at themselves and would add 1 to each count.
+- **Break tests:** each new check was broken once with a session-only TEMP VIEW passed through a function default. All failed as expected.
+- **Proof:** one run wrote 55 rows (34 old + 21 new), 0 failed. The job run finished Succeeded.
+
+## D3-012: Open items and known gaps
+- **Date:** 2026-11-24
+- The 16,334 buildings with project -1 carry 512 distinct raw project ids. 6 exist in projects_v1, 0 in projects_v2, 506 in no projects table. Cause unknown.
+- Developer id 830 exists in neither developers_v1 nor developers_v2 (1 project row in each projects table).
+- Literal text 'null' exists in projects_v1.developer_id (2 rows) and buildings_v1.is_free_hold (2,744 rows). buildings_v2.is_free_hold has real NULL (4,591 rows). Values otherwise 1 and 0.
+- Arabic names: no two raw values collapse after removing diacritics and tatweel in developer_name_ar and lkp_areas_v2.name_ar. Other Arabic columns not tested.
