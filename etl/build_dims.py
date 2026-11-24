@@ -83,8 +83,8 @@ def build_dim_developer(spark):
     spark.sql("""
     INSERT OVERWRITE dld.core.dim_developer
     SELECT developer_id, developer_name_en, developer_name_ar, license_number, license_type_en,
-           coalesce(try_cast(license_expiry_text AS DATE), try_to_date(license_expiry_text, 'dd-MM-yyyy')), current_timestamp()    
-           FROM v_dev_all
+           coalesce(try_cast(license_expiry_text AS DATE), try_to_date(license_expiry_text, 'dd-MM-yyyy')), current_timestamp()
+    FROM v_dev_all
     UNION ALL
     SELECT CAST(-1 AS BIGINT), 'Unassigned', 'Unassigned', NULL, NULL, CAST(NULL AS DATE), current_timestamp()
     UNION ALL
@@ -151,7 +151,7 @@ def build_dim_project(spark):
         for code, label in ((-1, "unassigned"), (-2, "not_applicable")):
             out[f"projects_{col}_{label}"] = spark.sql(
                 f"SELECT count(*) AS n FROM dld.core.dim_project "
-                f"WHERE project_id > 0 AND {col} = {code}").first().n
+                f"WHERE project_id NOT IN (-1, -2) AND {col} = {code}").first().n
     return out
 
 
@@ -191,7 +191,7 @@ def build_dim_building(spark):
         for code, label in ((-1, "unassigned"), (-2, "not_applicable")):
             out[f"buildings_{col}_{label}"] = spark.sql(
                 f"SELECT count(*) AS n FROM dld.core.dim_building "
-                f"WHERE property_id > 0 AND {col} = {code}").first().n
+                f"WHERE property_id NOT IN (-1, -2) AND {col} = {code}").first().n
     return out
 
 

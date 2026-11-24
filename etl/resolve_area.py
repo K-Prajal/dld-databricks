@@ -33,7 +33,7 @@ def build_area_crosswalk(spark):
     CREATE OR REPLACE TEMP VIEW v_rung3 AS
     SELECT n.raw_name, max(p.area_id) AS area_id
     FROM v_names n JOIN dld.core.dim_project p
-      ON lower(trim(p.master_project_en)) = n.k AND p.project_id > 0 AND p.area_id > 0
+      ON lower(trim(p.master_project_en)) = n.k AND p.project_id NOT IN (-1, -2) AND p.area_id > 0
     GROUP BY n.raw_name HAVING count(DISTINCT p.area_id) = 1
     """)
     # Rung 4 works per row, so a name resolves only if all its rows' projects point to one area
@@ -42,7 +42,7 @@ def build_area_crosswalk(spark):
     SELECT trim(d.AREA_EN) AS raw_name, max(p.area_id) AS area_id
     FROM {DAILY} d JOIN dld.core.dim_project p
       ON lower(trim(p.project_name_en)) = lower(trim(d.PROJECT_EN))
-         AND p.project_id > 0 AND p.area_id > 0
+         AND p.project_id NOT IN (-1, -2) AND p.area_id > 0
     WHERE nullif(trim(d.AREA_EN), '') IS NOT NULL
     GROUP BY trim(d.AREA_EN) HAVING count(DISTINCT p.area_id) = 1
     """)
