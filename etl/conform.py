@@ -46,6 +46,23 @@ TEXT_COLUMNS = [
 
 NOT_STATED = "(not stated)"
 
+STG_COLUMNS = [
+    "transaction_id", "source", "_file_id", "instance_date", "procedure_area",
+    "actual_worth", "meter_sale_price", "rent_value", "meter_rent_price", "area_id",
+    "property_type_id", "property_sub_type_id", "reg_type_id", "trans_group_id",
+    "procedure_id", "trans_group_en", "procedure_name_en", "property_type_en",
+    "property_sub_type_en", "property_usage_en", "reg_type_en", "area_name_en",
+    "building_name_en", "project_name_en", "master_project_en", "rooms_en",
+    "nearest_metro_en", "nearest_mall_en", "nearest_landmark_en", "has_parking",
+    "no_of_parties_role_1", "no_of_parties_role_2", "no_of_parties_role_3",
+    "project_number", "_ingested_at", "_conformed_at",
+]
+
+QUARANTINE_COLUMNS = [
+    "transaction_id", "source", "reason_code", "column_name",
+    "bad_value", "original_row_json", "_quarantined_at",
+]
+
 
 def clean_text(col_name):
     trimmed = F.trim(F.col(col_name))
@@ -110,3 +127,50 @@ def conform_bulk(spark, raw_table, source, date_format):
         F.current_timestamp().alias("_conformed_at"),
     )
     return shaped, bad
+
+
+def v2_key_set(spark):
+    return (
+        spark.table("dld.raw.transactions_v2")
+        .select(clean_text(KEY_COL).alias(KEY_COL))
+        .where(F.col(KEY_COL).isNotNull())
+        .distinct()
+    )
+
+
+def drop_superseded(v1_good, v2_keys):
+    return v1_good.join(v2_keys, on=KEY_COL, how="left_anti")
+
+
+def _source_counts(spark, table):
+    rows = spark.sql(f"SELECT source, count(*) AS n FROM {table} GROUP BY source").collect()
+    return {r.source: r.n for r in rows}
+
+
+def build_stg_transaction(spark):
+    v2_good, v2_bad = conform_bulk(spark, "dld.raw.transactions_v2", "v2", "yyyy-MM-dd")
+    v1_good, v1_bad = conform_bulk(spark, "dld.raw.transactions_v1", "v1", "dd-MM-yyyy")
+    v1_kept = drop_superseded(v1_good, v2_key_set(spark))
+
+    v2_good.unionByName(v1_kept).createOrReplaceTempView("v_stg_good")
+    v2_bad.unionByName(v1_bad).createOrReplaceTempView("v_stg_bad")
+
+    spark.sql(
+        f"INSERT OVERWRITE dld.stg.transaction "
+        f"SELECT {', '.join(STG_COLUMNS)} FROM v_stg_good"
+    )
+    spark.sql(
+        f"INSERT OVERWRITE dld.stg.transaction_quarantine "
+        f"SELECT {', '.join(QUARANTINE_COLUMNS)} FROM v_stg_bad"
+    )
+
+    good = _source_counts(spark, "dld.stg.transaction")
+    bad = _source_counts(spark, "dld.stg.transaction_quarantine")
+    out = {}
+    for src, table in (("v2", "dld.raw.transactions_v2"), ("v1", "dld.raw.transactions_v1")):
+        out[f"{src}_in"] = spark.table(table).count()
+        out[f"{src}_out"] = good.get(src, 0)
+        out[f"{src}_quarantined"] = bad.get(src, 0)
+    out["v1_superseded_by_v2"] = out["v1_in"] - out["v1_out"] - out["v1_quarantined"]
+    out["stg_rows"] = spark.table("dld.stg.transaction").count()
+    return out
