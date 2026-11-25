@@ -46,6 +46,59 @@ TEXT_COLUMNS = [
 
 NOT_STATED = "(not stated)"
 
+REASON_MISMATCH = "column_mismatch"
+
+DAILY_DATE_FORMAT = "yyyy-MM-dd HH:mm:ss"
+
+TERM_MAP = [
+    ("trans_group", "Mortgage", "Mortgages"),
+    ("procedure", "Sale", "Sell"),
+]
+
+TERM_COLUMNS = {
+    "trans_group": "trans_group_en",
+    "procedure": "procedure_name_en",
+}
+
+DAILY_RENAMES = [
+    ("TRANSACTION_NUMBER", "transaction_id"),
+    ("INSTANCE_DATE", "instance_date"),
+    ("PROCEDURE_AREA", "procedure_area"),
+    ("TRANS_VALUE", "actual_worth"),
+    ("GROUP_EN", "trans_group_en"),
+    ("PROCEDURE_EN", "procedure_name_en"),
+    ("PROP_TYPE_EN", "property_type_en"),
+    ("PROP_SB_TYPE_EN", "property_sub_type_en"),
+    ("USAGE_EN", "property_usage_en"),
+    ("AREA_EN", "area_name_en"),
+    ("PROJECT_EN", "project_name_en"),
+    ("MASTER_PROJECT_EN", "master_project_en"),
+    ("ROOMS_EN", "rooms_en"),
+    ("NEAREST_METRO_EN", "nearest_metro_en"),
+    ("NEAREST_MALL_EN", "nearest_mall_en"),
+    ("NEAREST_LANDMARK_EN", "nearest_landmark_en"),
+    ("PARKING", "has_parking"),
+    ("_file_id", "_file_id"),
+    ("_ingested_at", "_ingested_at"),
+]
+
+DAILY_NO_SOURCE = [
+    "meter_sale_price",
+    "rent_value",
+    "meter_rent_price",
+    "property_type_id",
+    "property_sub_type_id",
+    "reg_type_id",
+    "trans_group_id",
+    "procedure_id",
+    "no_of_parties_role_1",
+    "no_of_parties_role_2",
+    "no_of_parties_role_3",
+    "reg_type_en",
+    "building_name_en",
+    "project_number",
+]
+
 STG_COLUMNS = [
     "transaction_id", "source", "_file_id", "instance_date", "procedure_area",
     "actual_worth", "meter_sale_price", "rent_value", "meter_rent_price", "area_id",
@@ -129,6 +182,72 @@ def conform_bulk(spark, raw_table, source, date_format):
     return shaped, bad
 
 
+def _apply_terms(expr, term_type):
+    out = expr
+    for t, raw_value, clean_value in reversed(TERM_MAP):
+        if t == term_type:
+            out = F.when(expr == raw_value, F.lit(clean_value)).otherwise(out)
+    return out
+
+
+def align_daily(spark, raw_table="dld.raw.transactions_daily",
+                crosswalk_table="dld.core.area_crosswalk"):
+    raw = spark.table(raw_table)
+    xw = spark.table(crosswalk_table).select(
+        F.upper(F.trim(F.col("raw_name"))).alias("_xw_name"),
+        F.col("area_id").alias("_xw_area_id"),
+    )
+    joined = raw.join(xw, F.upper(F.trim(F.col("AREA_EN"))) == F.col("_xw_name"), "left")
+    renamed = [F.col(old).alias(new) for old, new in DAILY_RENAMES]
+    filler = [F.lit(None).cast("string").alias(c) for c in DAILY_NO_SOURCE]
+    area = F.coalesce(F.col("_xw_area_id"), F.lit(-1)).cast("string").alias("area_id")
+    return joined.select(*renamed, *filler, area)
+
+
+def conform_daily(spark, raw_table="dld.raw.transactions_daily",
+                  crosswalk_table="dld.core.area_crosswalk"):
+    aligned = align_daily(spark, raw_table, crosswalk_table)
+    good, bad = split_good_bad(cast_columns(aligned, DAILY_DATE_FORMAT), "daily")
+
+    sub = clean_text("property_sub_type_en")
+    usage = clean_text("property_usage_en")
+    mismatch = F.coalesce(F.lower(sub) == F.lower(usage), F.lit(False))
+
+    original_columns = [c for c in good.columns if not c.endswith(("_clean", "_cast", "_bad"))]
+    bad_mismatch = good.filter(mismatch).select(
+        F.col(KEY_COL),
+        F.lit("daily").alias("source"),
+        F.lit(REASON_MISMATCH).alias("reason_code"),
+        F.lit("property_sub_type_en").alias("column_name"),
+        sub.alias("bad_value"),
+        F.to_json(F.struct(*original_columns)).alias("original_row_json"),
+        F.current_timestamp().alias("_quarantined_at"),
+    )
+    good_ok = good.filter(~mismatch)
+
+    typed = [F.col(n + "_cast").alias(n) for n, _ in CAST_ORDER]
+    texts = []
+    for c in TEXT_COLUMNS:
+        expr = clean_text(c)
+        for term_type, column in TERM_COLUMNS.items():
+            if column == c:
+                expr = _apply_terms(expr, term_type)
+        texts.append(expr.alias(c))
+    rooms = F.coalesce(clean_text("rooms_en"), F.lit(NOT_STATED)).alias("rooms_en")
+
+    shaped = good_ok.select(
+        F.col(KEY_COL),
+        F.lit("daily").alias("source"),
+        F.col("_file_id"),
+        *typed,
+        *texts,
+        rooms,
+        F.col("_ingested_at").try_cast("timestamp").alias("_ingested_at"),
+        F.current_timestamp().alias("_conformed_at"),
+    )
+    return shaped, bad.unionByName(bad_mismatch)
+
+
 def v2_key_set(spark):
     return (
         spark.table("dld.raw.transactions_v2")
@@ -174,3 +293,44 @@ def build_stg_transaction(spark):
     out["v1_superseded_by_v2"] = out["v1_in"] - out["v1_out"] - out["v1_quarantined"]
     out["stg_rows"] = spark.table("dld.stg.transaction").count()
     return out
+
+
+def build_stg_daily(spark):
+    shaped, bad = conform_daily(spark)
+    shaped.createOrReplaceTempView("v_daily_good")
+    bad.createOrReplaceTempView("v_daily_bad")
+    spark.createDataFrame(
+        TERM_MAP, "term_type string, raw_value string, clean_value string"
+    ).createOrReplaceTempView("v_term_map")
+
+    spark.sql("DELETE FROM dld.stg.transaction WHERE source = 'daily'")
+    spark.sql(
+        f"INSERT INTO dld.stg.transaction "
+        f"SELECT {', '.join(STG_COLUMNS)} FROM v_daily_good"
+    )
+    spark.sql("DELETE FROM dld.stg.transaction_quarantine WHERE source = 'daily'")
+    spark.sql(
+        f"INSERT INTO dld.stg.transaction_quarantine "
+        f"SELECT {', '.join(QUARANTINE_COLUMNS)} FROM v_daily_bad"
+    )
+    spark.sql(
+        "INSERT OVERWRITE dld.stg.term_map "
+        "SELECT term_type, raw_value, clean_value FROM v_term_map"
+    )
+
+    good = _source_counts(spark, "dld.stg.transaction")
+    bad = _source_counts(spark, "dld.stg.transaction_quarantine")
+    return {
+        "daily_in": spark.table("dld.raw.transactions_daily").count(),
+        "daily_out": good.get("daily", 0),
+        "daily_quarantined": bad.get("daily", 0),
+        "term_map_rows": spark.table("dld.stg.term_map").count(),
+        "stg_rows": spark.table("dld.stg.transaction").count(),
+    }
+
+
+def build_stg_all(spark):
+    return {
+        "bulk": build_stg_transaction(spark),
+        "daily": build_stg_daily(spark),
+    }
