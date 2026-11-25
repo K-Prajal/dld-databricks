@@ -534,3 +534,100 @@ each area of Dubai, and how does each area compare with the whole market?
 - Developer id 830 exists in neither developers_v1 nor developers_v2 (1 project row in each projects table).
 - Literal text 'null' exists in projects_v1.developer_id (2 rows) and buildings_v1.is_free_hold (2,744 rows). buildings_v2.is_free_hold has real NULL (4,591 rows). Values otherwise 1 and 0.
 - Arabic names: no two raw values collapse after removing diacritics and tatweel in developer_name_ar and lkp_areas_v2.name_ar. Other Arabic columns not tested.
+
+
+## D4-001: v2 wins on shared transaction ids
+- **Date:** 2026-11-25 | **Status:** applied (drop_superseded in etl/conform.py)
+- **Decision:** a v1 row whose transaction_id is in v2 is dropped and the v2 row stays.
+- **Why:** v2 is the later extract, and one id must give one row.
+- **Measured:** 1,175,437 v1 rows superseded, 5,721 v1-only rows kept.
+- **Not verified:** 346 actual_worth differences between v1 and v2 may mean v2 is wrong in some cases.
+
+## D4-002: Arabic transaction columns stay in raw
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** TEXT_COLUMNS holds the English columns only. The Arabic columns are not carried into stg.
+
+## D4-003: Amount precision in stg, rounding for display later
+- **Date:** 2026-11-25 | **Status:** applied for stg, mart not built yet
+- **Decision:** money and area are cast to DECIMAL(18,2) in stg. There is no other rounding step in stg. Display rounding (3 decimals) belongs in the mart.
+- **Not verified:** the mart rounding, because the mart does not exist yet.
+
+## D4-004: Clean first, cast second, per-source date formats
+- **Date:** 2026-11-25 | **Status:** applied (clean_text, cast_columns)
+- **Decision:** clean_text trims, and turns blank text and the literal text null (any case) into NULL. Then try_cast runs on the cleaned value. A row is quarantined for a missing key or for present text that fails the cast (the daily sub-type rule is D4-013). A NULL value in a typed column is not quarantined.
+- **Types:** instance_date DATE, five money and area columns DECIMAL(18,2), all id and party columns BIGINT.
+- **Date formats:** v2 yyyy-MM-dd, v1 dd-MM-yyyy, daily yyyy-MM-dd HH:mm:ss.
+- **Why:** a missing value is not a bad value. Quarantine is for text that should have been a number or a date.
+
+## D4-005: Columns kept in stg.transaction
+- **Date:** 2026-11-25 | **Status:** applied (migration 014)
+- **Decision:** 36 columns, in the order of the constant STG_COLUMNS in conform.py. They hold the key, source and _file_id, the typed columns, the English text columns, rooms_en, has_parking, the three no_of_parties columns, project_number, _ingested_at and _conformed_at.
+- **Why:** one list drives both the build and the column check, so code and table cannot drift apart.
+
+## D4-006: Migration 014 was run by hand once
+- **Date:** 2026-11-25 | **Status:** fixed forward
+- **Context:** the stg tables existed before the ledger row for 014.
+- **Decision:** run main, which applies 014 with IF NOT EXISTS and records the row. Migrations run only through main.
+
+## D4-007: CAST_ORDER decides which bad column is reported
+- **Date:** 2026-11-25 | **Status:** applied (split_good_bad)
+- **Decision:** the first bad column in the CAST_ORDER list is the one written to column_name and bad_value. The other bad values stay in original_row_json.
+
+## D4-008: Reason codes are constants
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** REASON_KEY = key_missing, REASON_CAST = cast_failed and REASON_MISMATCH = column_mismatch are constants in conform.py. The check ALLOWED_REASON_CODES in run_all.py lists the same three values.
+
+## D4-009: One quarantine row per bad source row
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** a bad source row gives exactly one quarantine row. A missing key wins over a cast failure. The daily mismatch rule only looks at rows that are not already bad.
+- **Why:** rows in = rows out + quarantined + superseded stays plain addition.
+
+## D4-010: rooms_en NULL becomes (not stated)
+- **Date:** 2026-11-25 | **Status:** applied (bulk and daily)
+- **Decision:** rooms_en is cleaned, and a blank or literal null becomes the text (not stated). The row is kept.
+- **Why:** rooms_en is a category (studio, shop, office, number of rooms) and not a bedroom count. Dropping blank rows would change every total.
+- **Not counted:** the share of blanks in stg.
+
+## D4-011: Superseded v1 rows are removed after the split
+- **Date:** 2026-11-25 | **Status:** applied (drop_superseded)
+- **Decision:** a left anti-join removes v1_good rows whose id is in the key set of raw v2. The key set is cleaned with the same clean_text and does not depend on v2_good.
+- **Why:** a v1 row is dropped even if its v2 twin were quarantined. This happens 0 times today.
+- **Known gap:** a quarantined v1 row whose id is in v2 stays in quarantine and is not counted as superseded. 0 rows today.
+
+## D4-012: term_map holds wording differences only
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** the TERM_MAP constant has 2 rows: (trans_group, Mortgage, Mortgages) and (procedure, Sale, Sell). It is applied only to daily rows and written to stg.term_map from the same constant.
+- **Not verified:** Sale to Sell is a plausible mapping, not proven.
+
+## D4-013: column_mismatch quarantine for the daily sub-type
+- **Date:** 2026-11-25 | **Status:** applied (conform_daily)
+- **Decision:** a daily row is quarantined with reason column_mismatch when its cleaned sub-type equals its cleaned USAGE_EN, case-insensitive. The rule is equality, not a word list.
+- **Rejected:** setting the sub-type to NULL. It would hide the fault and make it uncountable.
+- **Measured:** 2 daily rows quarantined. The same equality test on bulk data found 0 rows (separate measurement, the rule does not run on bulk).
+
+## D4-014: Daily rows keep their own id shape and look up area by name
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** daily rows stay in stg.transaction with source daily and the id as given (3 parts, bulk ids have 4). The area is found by joining upper(trim(name)) to area_crosswalk. An unmatched name gets area_id -1.
+- **Not verified:** the meaning of the daily id and of TRANS_VALUE as actual_worth. Risk: one transaction under two id shapes, findable by date.
+
+## D4-015: Daily columns with no source stay NULL
+- **Date:** 2026-11-25 | **Status:** applied (DAILY_NO_SOURCE)
+- **Decision:** the three no_of_parties columns and the other listed columns are NULL for daily rows. TOTAL_BUYER and TOTAL_SELLER are not mapped because each has one distinct value.
+
+## D4-016: build_stg_all runs bulk first, then daily
+- **Date:** 2026-11-25 | **Status:** applied
+- **Decision:** build_stg_transaction runs INSERT OVERWRITE on stg.transaction and stg.transaction_quarantine. build_stg_daily then deletes source daily from both tables, inserts its good and bad rows, and overwrites term_map.
+- **Why:** the bulk build erases daily rows, so the order matters.
+
+## D4-017: Six staging check functions added (8 rows per run)
+- **Date:** 2026-11-25 | **Status:** applied, run_checks job run once
+- **Checks:** stg_columns (3 tables, names and order), stg_key_unique, stg_rows_balance, quarantine_reason_codes, stg_no_null_dates, stg_no_null_area.
+- **Break tests:** a TEMP VIEW passed through a function default. All six check types failed under their break tests. The duplicate-row test made stg_key_unique (1 duplicate) and stg_rows_balance (2,951,382 against 2,951,381) fail.
+- **Proof:** one run wrote 63 rows (55 + 8), 0 failed. On real data 2,951,381 = 1,775,942 + 2 + 1,175,437.
+
+## D4-018: Open items
+- **Date:** 2026-11-25
+- stg.transaction min instance_date is 1416-07-02 (count not verified).
+- property_usage_en holds an Arabic value in 6,295 rows.
+- build_stg_daily was not run twice to test idempotency.
+- A crashed first download leaves a partial file that the copy skips forever. Fix: download to a temporary name, then rename.

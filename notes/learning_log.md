@@ -338,7 +338,26 @@
 - Skills checklist, patterns.md additions.
 
 
+## D4 Staging (2026-11-25)
 
+**Done**
+- Migration 014 and etl/conform.py: typed stg.transaction (1,775,942 rows), transaction_quarantine (2 rows) and term_map (2 rows).
+- Added 6 check functions to run_all.py (8 rows per run), broke each once with a TEMP VIEW, and ran the job: 63 rows, 0 failed.
+- Wrote D4-001 to D4-018 in decisions.md.
+
+**Learned**
+- Quarantine first, then supersede or dedupe, so a bad row cannot take a good row's place.
+- Rows in = rows out + quarantined + superseded proves the counts balance, not that the right row survived.
+- A build that overwrites a whole table erases rows another build added, so the order of builds matters.
+- A duplicate row breaks two checks in different ways: distinct ids (1 duplicate) and the rows balance (2,951,382 against 2,951,381).
+- One check function can write several rows (stg_columns writes 3), so count rows, not functions.
+
+**Mistakes to remember**
+- Ran migration 014 by hand, so the tables existed before the ledger row.
+- Sent predictions after the run, and gave reasons like "as we had already checked" instead of a rule.
+
+**Still open**
+- Cause of the 346 actual_worth differences. Meaning of the daily id. Idempotency test for build_stg_daily.
 
 
 

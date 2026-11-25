@@ -121,6 +121,8 @@ def check_x(spark):
 | A check detail count is 1 higher than my measured number | sentinel rows point at themselves: filter the child's own key with NOT IN (-1, -2) |
 | A real row is missing from a table | a "> 0" filter dropped a negative real id |
 | A check passes but I do not trust it | break it once with a TEMP VIEW and confirm it fails |
+| Rows in does not equal rows out | add quarantined and superseded rows, then look for a duplicate: `count(*) - count(DISTINCT key)` |
+| Daily rows vanished from stg | the bulk build overwrites the table, so run bulk first and daily second |
 
 ## Part C: shortcuts and rules that save time
 
@@ -149,3 +151,6 @@ def check_x(spark):
 - Compare a stored n_keys with the real count(DISTINCT key), not with itself.
 - Several break tests can run in one cell if each uses its own TEMP VIEW.
 - A check that compares with a live table fails when that table changes, which is the point.
+- Quarantine before dedupe or supersede, so a bad row cannot take a good row's place.
+- Counts cannot prove the right survivor won: read the surviving rows too.
+
