@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from etl.migrate import list_migrations, get_applied, verify_applied
+from etl.conform import STG_COLUMNS, QUARANTINE_COLUMNS
 
 EXPECTED_SCHEMAS = ["raw", "stg", "core", "mart", "meta"]
 EXPECTED_VOLUMES = ["landing", "checkpoints"]
@@ -53,6 +54,19 @@ BRIDGE_KEYS = {
     "dld.core.name_project_bridge": "project_id",
     "dld.core.developer_name_bridge": "developer_id",
 }
+
+STG_TRANSACTION_TABLE = "dld.stg.transaction"
+STG_QUARANTINE_TABLE = "dld.stg.transaction_quarantine"
+STG_TERM_MAP_TABLE = "dld.stg.term_map"
+RAW_V1_TABLE = "dld.raw.transactions_v1"
+RAW_V2_TABLE = "dld.raw.transactions_v2"
+TERM_MAP_COLUMNS = ["term_type", "raw_value", "clean_value"]
+STG_COLUMN_RULES = {
+    STG_TRANSACTION_TABLE: list(STG_COLUMNS),
+    STG_QUARANTINE_TABLE: list(QUARANTINE_COLUMNS),
+    STG_TERM_MAP_TABLE: TERM_MAP_COLUMNS,
+}
+ALLOWED_REASON_CODES = ("key_missing", "cast_failed", "column_mismatch")
 
 def could_not_run(check_name, target, error):
     return {
@@ -348,6 +362,109 @@ def check_bridge_n_keys(spark, bridges=BRIDGE_KEYS):
             results.append(could_not_run("bridge_n_keys", table, e))
     return results
 
+def check_stg_columns(spark, rules=STG_COLUMN_RULES):
+    results = []
+    for table, expected in rules.items():
+        try:
+            actual = list(spark.table(table).columns)
+            findings = []
+            missing = [c for c in expected if c not in actual]
+            extra = [c for c in actual if c not in expected]
+            if missing:
+                findings.append(f"missing: {missing}")
+            if extra:
+                findings.append(f"extra: {extra}")
+            if not missing and not extra and actual != list(expected):
+                findings.append("same columns but different order")
+            results.append({
+                "check_name": "stg_columns",
+                "target": table,
+                "passed": not findings,
+                "detail": "ok" if not findings else "; ".join(findings),
+            })
+        except Exception as e:
+            results.append(could_not_run("stg_columns", table, e))
+    return results
+
+def check_stg_key_unique(spark, table=STG_TRANSACTION_TABLE):
+    try:
+        row = spark.sql(
+            f"SELECT count(*) AS total, count(DISTINCT transaction_id) AS keys, "
+            f"count_if(transaction_id IS NULL) AS nulls FROM {table}"
+        ).first()
+        extra = row["total"] - row["keys"] - row["nulls"]
+        passed = extra == 0 and row["nulls"] == 0
+        return {
+            "check_name": "stg_key_unique",
+            "target": table,
+            "passed": passed,
+            "detail": f"rows {row['total']}, distinct ids {row['keys']}, duplicate rows {extra}, NULL ids {row['nulls']}",
+        }
+    except Exception as e:
+        return could_not_run("stg_key_unique", table, e)
+
+def check_stg_rows_balance(spark, stg=STG_TRANSACTION_TABLE, quarantine=STG_QUARANTINE_TABLE,
+                           v1=RAW_V1_TABLE, v2=RAW_V2_TABLE, daily=DAILY_TABLE):
+    try:
+        raw_in = sum(
+            spark.sql(f"SELECT count(*) AS n FROM {t}").first()["n"] for t in (v1, v2, daily)
+        )
+        stg_out = spark.sql(f"SELECT count(*) AS n FROM {stg}").first()["n"]
+        quarantined = spark.sql(f"SELECT count(*) AS n FROM {quarantine}").first()["n"]
+        superseded = spark.sql(
+            f"SELECT count(*) AS n FROM {v1} AS a "
+            f"LEFT SEMI JOIN (SELECT DISTINCT trim(transaction_id) AS id FROM {v2}) AS b "
+            f"ON trim(a.transaction_id) = b.id"
+        ).first()["n"]
+        passed = raw_in == stg_out + quarantined + superseded
+        return {
+            "check_name": "stg_rows_balance",
+            "target": stg,
+            "passed": passed,
+            "detail": f"in {raw_in}, out {stg_out}, quarantined {quarantined}, superseded {superseded}",
+        }
+    except Exception as e:
+        return could_not_run("stg_rows_balance", stg, e)
+
+def check_quarantine_reason_codes(spark, table=STG_QUARANTINE_TABLE, allowed=ALLOWED_REASON_CODES):
+    try:
+        codes = ", ".join(f"'{c}'" for c in allowed)
+        n = spark.sql(
+            f"SELECT count_if(reason_code IS NULL OR reason_code NOT IN ({codes})) AS n FROM {table}"
+        ).first()["n"]
+        return {
+            "check_name": "quarantine_reason_codes",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows with a NULL or unknown reason_code",
+        }
+    except Exception as e:
+        return could_not_run("quarantine_reason_codes", table, e)
+
+def check_stg_no_null_dates(spark, table=STG_TRANSACTION_TABLE):
+    try:
+        n = spark.sql(f"SELECT count_if(instance_date IS NULL) AS n FROM {table}").first()["n"]
+        return {
+            "check_name": "stg_no_null_dates",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows with NULL instance_date",
+        }
+    except Exception as e:
+        return could_not_run("stg_no_null_dates", table, e)
+
+def check_stg_no_null_area(spark, table=STG_TRANSACTION_TABLE):
+    try:
+        n = spark.sql(f"SELECT count_if(area_id IS NULL) AS n FROM {table}").first()["n"]
+        return {
+            "check_name": "stg_no_null_area",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows with NULL area_id",
+        }
+    except Exception as e:
+        return could_not_run("stg_no_null_area", table, e)
+
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
     now = datetime.now()
@@ -365,6 +482,12 @@ def main(spark, sql_dir):
     results.append(check_crosswalk_rungs(spark))
     results.extend(check_bridge_no_null_keys(spark))
     results.extend(check_bridge_n_keys(spark))
+    results.extend(check_stg_columns(spark))
+    results.append(check_stg_key_unique(spark))
+    results.append(check_stg_rows_balance(spark))
+    results.append(check_quarantine_reason_codes(spark))
+    results.append(check_stg_no_null_dates(spark))
+    results.append(check_stg_no_null_area(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
     schema = "run_id string, checked_at timestamp, check_name string, target string, passed boolean, detail string"
