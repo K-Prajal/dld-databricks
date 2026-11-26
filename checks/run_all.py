@@ -68,6 +68,11 @@ STG_COLUMN_RULES = {
 }
 ALLOWED_REASON_CODES = ("key_missing", "cast_failed", "column_mismatch")
 
+FACT_TABLE = "dld.core.fact_transaction"
+FACT_HISTORY_TABLE = "dld.core.fact_transaction_history"
+DIM_PROJECT_TABLE = "dld.core.dim_project"
+DAILY_SOURCE = "daily"
+
 def could_not_run(check_name, target, error):
     return {
         "check_name": check_name,
@@ -465,6 +470,122 @@ def check_stg_no_null_area(spark, table=STG_TRANSACTION_TABLE):
     except Exception as e:
         return could_not_run("stg_no_null_area", table, e)
 
+def check_fact_key_unique(spark, table=FACT_TABLE):
+    try:
+        row = spark.sql(
+            f"SELECT count(*) AS total, count(DISTINCT transaction_id) AS keys, "
+            f"count_if(transaction_id IS NULL) AS nulls FROM {table}"
+        ).first()
+        extra = row["total"] - row["keys"] - row["nulls"]
+        passed = extra == 0 and row["nulls"] == 0
+        return {
+            "check_name": "fact_key_unique",
+            "target": table,
+            "passed": passed,
+            "detail": f"rows {row['total']}, distinct ids {row['keys']}, duplicate rows {extra}, NULL ids {row['nulls']}",
+        }
+    except Exception as e:
+        return could_not_run("fact_key_unique", table, e)
+
+def check_history_one_current(spark, table=FACT_HISTORY_TABLE):
+    try:
+        n = spark.sql(
+            f"SELECT count(*) AS n FROM ("
+            f"SELECT transaction_id FROM {table} GROUP BY transaction_id "
+            f"HAVING count_if(is_current) <> 1)"
+        ).first()["n"]
+        return {
+            "check_name": "history_one_current",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} ids without exactly one current row",
+        }
+    except Exception as e:
+        return could_not_run("history_one_current", table, e)
+
+def check_history_flag_agrees(spark, table=FACT_HISTORY_TABLE):
+    try:
+        n = spark.sql(
+            f"SELECT count_if((is_current AND valid_to IS NOT NULL) "
+            f"OR (NOT is_current AND valid_to IS NULL)) AS n FROM {table}"
+        ).first()["n"]
+        return {
+            "check_name": "history_flag_agrees",
+            "target": table,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} rows where is_current and valid_to disagree",
+        }
+    except Exception as e:
+        return could_not_run("history_flag_agrees", table, e)
+
+def check_fact_history_hash_agree(spark, fact=FACT_TABLE, history=FACT_HISTORY_TABLE):
+    try:
+        n = spark.sql(
+            f"SELECT count(*) AS n FROM {fact} AS f "
+            f"LEFT ANTI JOIN {history} AS h "
+            f"ON f.transaction_id = h.transaction_id AND h.is_current = true "
+            f"AND f.record_hash = h.record_hash"
+        ).first()["n"]
+        return {
+            "check_name": "fact_history_hash_agree",
+            "target": fact,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} fact rows with no current history row of the same hash",
+        }
+    except Exception as e:
+        return could_not_run("fact_history_hash_agree", fact, e)
+
+def check_fact_project_sentinels(spark, fact=FACT_TABLE, dim=DIM_PROJECT_TABLE):
+    try:
+        row = spark.sql(
+            f"SELECT count_if(f.project_id IS NULL) AS nulls, "
+            f"count_if(f.project_id IS NOT NULL AND d.project_id IS NULL) AS dangling "
+            f"FROM {fact} AS f LEFT JOIN {dim} AS d ON f.project_id = d.project_id"
+        ).first()
+        passed = row["nulls"] == 0 and row["dangling"] == 0
+        return {
+            "check_name": "fact_project_sentinels",
+            "target": fact,
+            "passed": passed,
+            "detail": f"NULL project_id {row['nulls']}, project_id not in dim_project {row['dangling']}",
+        }
+    except Exception as e:
+        return could_not_run("fact_project_sentinels", fact, e)
+
+def check_fact_rows_match_stg(spark, fact=FACT_TABLE, stg=STG_TRANSACTION_TABLE):
+    try:
+        fact_rows = spark.sql(f"SELECT count(*) AS n FROM {fact}").first()["n"]
+        stg_rows = spark.sql(f"SELECT count(*) AS n FROM {stg}").first()["n"]
+        return {
+            "check_name": "fact_rows_match_stg",
+            "target": fact,
+            "passed": fact_rows == stg_rows,
+            "detail": f"fact rows {fact_rows}, stg rows {stg_rows}",
+        }
+    except Exception as e:
+        return could_not_run("fact_rows_match_stg", fact, e)
+
+def check_daily_bulk_duplicate(spark, fact=FACT_TABLE, daily_source=DAILY_SOURCE):
+    try:
+        n = spark.sql(
+            f"SELECT count(*) AS n FROM "
+            f"(SELECT area_id, procedure_area, actual_worth, instance_date FROM {fact} "
+            f"WHERE source = '{daily_source}') AS d "
+            f"LEFT SEMI JOIN "
+            f"(SELECT area_id, procedure_area, actual_worth, instance_date FROM {fact} "
+            f"WHERE source <> '{daily_source}') AS b "
+            f"ON d.area_id = b.area_id AND d.procedure_area = b.procedure_area "
+            f"AND d.actual_worth = b.actual_worth AND d.instance_date = b.instance_date"
+        ).first()["n"]
+        return {
+            "check_name": "daily_bulk_duplicate",
+            "target": fact,
+            "passed": n == 0,
+            "detail": "ok" if n == 0 else f"{n} daily rows match a bulk row on area, size, worth and date",
+        }
+    except Exception as e:
+        return could_not_run("daily_bulk_duplicate", fact, e)
+
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
     now = datetime.now()
@@ -488,6 +609,13 @@ def main(spark, sql_dir):
     results.append(check_quarantine_reason_codes(spark))
     results.append(check_stg_no_null_dates(spark))
     results.append(check_stg_no_null_area(spark))
+    results.append(check_fact_key_unique(spark))
+    results.append(check_history_one_current(spark))
+    results.append(check_history_flag_agrees(spark))
+    results.append(check_fact_history_hash_agree(spark))
+    results.append(check_fact_project_sentinels(spark))
+    results.append(check_fact_rows_match_stg(spark))
+    results.append(check_daily_bulk_duplicate(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
     schema = "run_id string, checked_at timestamp, check_name string, target string, passed boolean, detail string"
