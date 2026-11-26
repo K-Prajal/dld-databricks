@@ -360,42 +360,32 @@
 - Cause of the 346 actual_worth differences. Meaning of the daily id. Idempotency test for build_stg_daily.
 
 
+## D5 Fact and history (2026-11-26)
 
+**Done**
+- Migration 015 and etl/merge_fact.py: core.fact_transaction (1,775,942 rows) and core.fact_transaction_history (1,775,942 rows, all current), both with liquid clustering.
+- Added 7 check functions to run_all.py (70 rows per run), broke each once with a TEMP VIEW, and ran the job: 70 rows, 0 failed.
+- Ran the change path on scratch copies in learn.core (1,000 rows, 3 ids with actual_worth + 1000). History ended with 1,003 rows (1,000 current, 3 closed) and the fact with 3 changed rows. I read the rows: the same 3 ids in both tables, new worth = old worth + 1000, valid_to = _last_changed_at.
+- Gave merge_history and merge_fact table-name parameters with the real tables as defaults, so the test could not touch dld.
+- Wrote D5-001 to D5-010 in decisions.md.
 
+**Learned**
+- A hash compares versions of one row. It is not a key: 1,689,744 distinct hashes for 1,775,942 rows.
+- Columns that repeat an id (names, labels) stay out of the hash, so a rename does not restate thousands of rows.
+- SCD2 in two statements: MERGE closes the current row when the hash differs, INSERT adds a current row for every id with no current row.
+- An empty MERGE and an empty INSERT both write a commit to the table history.
+- The bridge column n_keys counts a name across all areas, so the fact join groups by name and area instead.
+- The ledger counts migration files, not tables.
+- Liquid clustering: CLUSTER BY on the columns the main query filters by. Never mixed with PARTITIONED BY or ZORDER.
+- A break test must plant a fault the check can see. history_flag_agrees passed its first break test because no closed rows existed to copy.
+- Counts balancing does not prove the right rows changed. Read the rows.
 
+**Mistakes to remember**
+- Remembered 13 ledger rows as the "before" count (it was the count after).
+- A prediction sent together with the output, with a reason about why I drop the tables and not about the result.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+**Still open**
+- Reconcile check against raw.sale_index_v2.
+- Same deal under a daily id and a bulk id: detected, not fixed.
+- 12,141 rows with a project name found only in another area get -1.
+- Explain-back: SCD1 vs SCD2, names out of the hash, liquid clustering vs partitioning, averaging medians, hash vs key, empty MERGE commit.

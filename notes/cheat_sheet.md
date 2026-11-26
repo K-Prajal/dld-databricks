@@ -22,6 +22,10 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | Column names per table in one row | `SELECT table_name, collect_list(column_name) FROM dld.information_schema.columns WHERE table_schema = 'core' GROUP BY table_name;` |
 | Real rows only (not sentinels) | `WHERE key NOT IN (-1, -2)` |
 | Dangling keys | `FROM child c LEFT ANTI JOIN parent p ON c.k = p.k WHERE c.k NOT IN (-1, -2)` |
+| Row hash | `sha2(concat_ws('\|', coalesce(cast(c AS STRING), '<NULL>'), ...), 256)` |
+| Liquid clustering | `CREATE TABLE t (...) CLUSTER BY (col1, col2);` (never with PARTITIONED BY or ZORDER) |
+| Close old row (SCD2) | `MERGE INTO h USING s ON h.id = s.id AND h.is_current = true WHEN MATCHED AND h.hash <> s.hash THEN UPDATE SET valid_to = :ts, is_current = false` |
+
 
 ### PySpark
 | Goal | Command |
@@ -123,6 +127,9 @@ def check_x(spark):
 | A check passes but I do not trust it | break it once with a TEMP VIEW and confirm it fails |
 | Rows in does not equal rows out | add quarantined and superseded rows, then look for a duplicate: `count(*) - count(DISTINCT key)` |
 | Daily rows vanished from stg | the bulk build overwrites the table, so run bulk first and daily second |
+| Did an empty MERGE write anything | `DESCRIBE HISTORY t` (an empty MERGE and an empty INSERT still add a version) |
+| A break test passes when it should fail | the planted fault is invisible to the check: build it from rows the check looks at |
+
 
 ## Part C: shortcuts and rules that save time
 
@@ -153,4 +160,6 @@ def check_x(spark):
 - A check that compares with a live table fails when that table changes, which is the point.
 - Quarantine before dedupe or supersede, so a bad row cannot take a good row's place.
 - Counts cannot prove the right survivor won: read the surviving rows too.
-
+- Test a merge on scratch copies by passing the table name as a parameter with the real table as the default.
+- A hash is for "did it change", not for identity. The key stays transaction_id.
+- A fact change path needs a test on real rows, not only end-state checks.

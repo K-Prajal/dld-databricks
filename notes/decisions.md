@@ -631,3 +631,88 @@ each area of Dubai, and how does each area compare with the whole market?
 - property_usage_en holds an Arabic value in 6,295 rows.
 - build_stg_daily was not run twice to test idempotency.
 - A crashed first download leaves a partial file that the copy skips forever. Fix: download to a temporary name, then rename.
+
+
+## D5-001: One fact row per transaction_id
+- **Date:** 2026-11-26 | **Status:** applied (build_source in etl/merge_fact.py)
+- **Decision:** core.fact_transaction has one row per transaction_id. Daily ids (3 parts) stay as given next to bulk ids (4 parts). No year or date is parsed out of an id, because part 3 of a bulk id is not the transaction year. build_source also keeps one row per id with row_number, ordered by _conformed_at DESC, then source DESC, so the newest stg row wins if stg ever held two.
+- **Why:** one id is one deal, and the mart counts deals.
+- **Rejected:** dropping the daily rows. They are real sales.
+- **Known gap:** the same deal could arrive once under a daily id and later under a bulk id. The check daily_bulk_duplicate detects it and does not fix it. Today it finds 0 (bulk max date 2026-08-20, daily dates 2026-08-23 and 24, no overlap).
+- **Measured:** 1,775,942 rows (v2 1,770,192 + v1-only 5,721 + daily 29), all ids unique.
+
+## D5-002: project_id comes from the name bridge, joined on name and area
+- **Date:** 2026-11-26 | **Status:** applied (build_source)
+- **Decision:** area_id is taken straight from stg. project_id is looked up in name_project_bridge, joined on the normalised name AND area_id. The bridge is first grouped to one row per (name_key, area_id) with n_ids = count distinct project_id. Blank name gives -2. Exactly one project gives its id. Anything else gives -1 (name not found in that area, or more than one project).
+- **Why:** the bridge column n_keys counts a name across all areas, so it would mark a name as ambiguous when it is unique inside one area. Grouping by name and area removes the extra rows a join would otherwise create.
+- **Rejected:** using n_keys. Putting a building or developer link in the fact: stg has no developer name and no building bridge exists, so both are reached through project.
+- **Measured:** -2: 468,251. -1: 58,098. Linked: 1,249,593. Ambiguous: 0. Total 1,775,942.
+- **Known gap:** 12,141 rows have a project name found only in another area and get -1. 94 real projects have a blank name and no bridge row.
+
+## D5-003: record_hash covers 19 business columns
+- **Date:** 2026-11-26 | **Status:** applied (HASH_COLUMNS, _hash_expr)
+- **Decision:** record_hash is sha2 (256) over 19 columns, each cast to STRING, NULL replaced by the marker <NULL>, joined with the separator |. Out of the hash: place and project names, the other text labels (trans_group_en, procedure_name_en, property_type_en, property_sub_type_en, reg_type_en, building_name_en, master_project_en, nearest_metro_en, nearest_mall_en, nearest_landmark_en), the resolved project_id, source, and the lineage columns.
+- **Why:** the hash answers one question: did the business facts of this deal change. A renamed area or label must not restate thousands of rows.
+- **Rejected:** hashing every column (a rename restates thousands of rows). Hashing only date and price (a change in area, type or parties would go unseen).
+- **Measured:** 1,689,744 distinct hashes for 1,775,942 rows. The hash has no transaction_id, so it is not a key.
+- **Consequence:** a change only in an unhashed column does not update the fact. See D5-010.
+- **Known gap:** a real value equal to the text <NULL> would hash like a NULL (not tested).
+
+## D5-004: Columns of the fact and history tables
+- **Date:** 2026-11-26 | **Status:** applied (SOURCE_COLUMNS, migration 015)
+- **Decision:** fact_transaction has 38 columns: the 36 stg columns minus area_name_en and project_name_en, plus project_id, record_hash, _first_loaded_at and _last_changed_at. fact_transaction_history has 24: transaction_id, record_hash, the 19 hashed columns, valid_from, valid_to, is_current. NOT NULL: transaction_id and record_hash in both tables, and valid_from and is_current in history. valid_to is NULL for the current row.
+- **Why:** names are reached through the dimensions. The 4 bad dates (all v2, years 1416 to 1422) stay in the fact, and the mart filters them later. A sale-only filter is a mart rule.
+
+## D5-005: History is SCD2, written in two statements, before the fact
+- **Date:** 2026-11-26 | **Status:** applied (merge_history, merge_fact)
+- **Decision:** a change is the same id with a different record_hash. Statement A is a MERGE that closes the current history row (valid_to = run time, is_current = false) when the hash differs. Statement B is an INSERT of a current row for every id with no current row. merge_fact then updates a matched fact row only when the hash differs, and sets _last_changed_at. valid_from, valid_to and _last_changed_at are the build run time, taken once per run, not a business date. Ids missing from stg are never deleted (no NOT MATCHED BY SOURCE). History is written before the fact.
+- **Why:** one MERGE cannot both close the old row and insert the new one for the same id without a union trick. Two plain statements are easier to read and to check.
+- **Rejected:** one MERGE with a union trick. SCD1 (overwrite only), because it loses the old values.
+- **Parameters:** values go in as named parameters (args={"ts": run_ts}), which works on serverless.
+- **Known gap:** a crash between the history write and the fact write leaves history ahead of the fact. fact_history_hash_agree would flag that state, and the next run fixes the fact with a later run time (not tested).
+
+## D5-006: Liquid clustering, chosen per table
+- **Date:** 2026-11-26 | **Status:** applied (migration 015)
+- **Decision:** fact_transaction is CLUSTER BY (instance_date, area_id), because the mart reads by month and area. fact_transaction_history is CLUSTER BY (transaction_id), because the close step looks up one id.
+- **Why:** each table is clustered for the query that hits it hardest. CLUSTER BY is never mixed with PARTITIONED BY or ZORDER.
+- **Rejected:** fact clustered on transaction_id only. It suits the merge but not the mart.
+
+## D5-007: merge_history and merge_fact take the table name as a parameter
+- **Date:** 2026-11-26 | **Status:** applied (commit "Give merge_history and merge_fact table-name defaults")
+- **Decision:** both functions take history= and fact= with the real tables as defaults. A normal run passes nothing. A test passes a scratch table.
+- **Why:** the change path can be tested on copies, so a fault cannot touch dld.
+- **Rejected:** copying the code into a test version, which could drift from the real one.
+
+## D5-008: Merge proofs
+- **Date:** 2026-11-26 | **Status:** measured
+- **First run:** history 1,775,942 rows, all current. Fact 1,775,942 rows, all never changed.
+- **Second run (new run time):** same counts, 0 closed, 0 updated.
+- **Empty merges still commit:** DESCRIBE HISTORY shows the fact MERGE (inserted 0, updated 0, files 0), the history MERGE (0 rows) and the history INSERT (numFiles 0) each as a version.
+- **Change path, on scratch copies in learn.core (1,000 rows):** 3 ids got actual_worth + 1000. After the merge, history had 1,003 rows (1,000 current, 3 closed) and the fact had 997 never-changed rows. The 3 closed history rows and the 3 changed fact rows are the same ids (1-102-2000-2, 1-102-2003-103, 1-102-2003-110). Each new worth is the old worth + 1000, valid_to equals _last_changed_at, and the new current history row has valid_to NULL and a hash equal to the fact row.
+- **Cleanup:** the two scratch tables were dropped. Nothing in dld was touched.
+
+## D5-009: Seven fact checks
+- **Date:** 2026-11-26 | **Status:** applied in checks/run_all.py
+- **Checks:**
+  - fact_key_unique: no duplicate or NULL transaction_id in the fact.
+  - history_one_current: every id in history has exactly one current row.
+  - history_flag_agrees: is_current true has valid_to NULL, is_current false has a valid_to.
+  - fact_history_hash_agree: every fact row has a current history row with the same hash.
+  - fact_project_sentinels: no NULL project_id, and every project_id exists in dim_project.
+  - fact_rows_match_stg: fact row count equals stg row count.
+  - daily_bulk_duplicate: no daily row matches a bulk row on area_id, procedure_area, actual_worth and instance_date.
+- **Break tests:** each was broken once with a session-only TEMP VIEW passed through a function default. history_flag_agrees first passed its break, because the view copied a closed row and no closed rows existed. The fault was rebuilt from a current row and then it failed.
+- **Rule learned:** a break test must plant a fault the check can see.
+- **Proof:** one run_checks run wrote 70 rows (63 + 7), 0 failed.
+- **Limit:** fact_history_hash_agree looks one way only. A current history row with no fact row is not caught. fact_rows_match_stg compares counts, not ids.
+
+## D5-010: Known gaps (accepted)
+- **Date:** 2026-11-26
+- Before the scratch test, the change path had never run. The checks cover the end state only.
+- A change only in an unhashed column (labels, building name, master project, nearby places, project_id) does not reach the fact. Read from the MERGE condition, not tested.
+- Same deal under a daily id and a bulk id: detected, not fixed.
+- A NULL in any of the four matched columns makes daily_bulk_duplicate skip that daily row.
+- Each run adds no-op commits to the fact and history logs.
+- Carried from D4: min date 1416-07-02 (4 rows, all v2), 346 actual_worth differences between v1 and v2, Arabic property_usage_en in 6,295 rows, build_stg_daily not run twice.
+- A change only in source (for example a row moving from daily to bulk with the same facts) does not reach the fact.
+
