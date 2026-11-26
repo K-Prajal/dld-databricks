@@ -715,4 +715,49 @@ each area of Dubai, and how does each area compare with the whole market?
 - Each run adds no-op commits to the fact and history logs.
 - Carried from D4: min date 1416-07-02 (4 rows, all v2), 346 actual_worth differences between v1 and v2, Arabic property_usage_en in 6,295 rows, build_stg_daily not run twice.
 - A change only in source (for example a row moving from daily to bulk with the same facts) does not reach the fact.
+- An empty stg would not delete anything from the fact, because the MERGE has no NOT MATCHED BY SOURCE. fact_rows_match_stg would fail. Read from the code, not tested.
+
+
+## D5-011: Reconcile the fact against the sale index with three median lines
+- **Date:** 2026-11-26 | **Status:** applied (checks/check_reconcile.py)
+- **Decision:** the check compares the monthly median sale price in core.fact_transaction with raw.sale_index_v2, in three lines. flat: property_type_en = Unit and property_sub_type_en = Flat, against flat_monthly_price_index. villa_a: property_type_en = Villa, any sub-type, against villa_monthly_price_index. villa_b: property_type_en = Villa and property_sub_type_en = Villa, against villa_monthly_price_index. Only trans_group_en = Sales rows count.
+- **Why:** the index has a Flat line and a Villa line, and its own definition of Villa cannot be seen from the data. Two Villa lines measure how much the answer depends on that definition. The result can say one line is closer. It cannot say which one is correct.
+- **Rejected:** a single Villa line, which would hide the dependence on the definition. Land and Building have no index line, so they are not compared.
+- **Measured (sales):** Unit 1,049,192 (Flat 937,068), Villa 186,104 (sub-type Villa 108,743, blank sub-type 77,361), Land 109,931, Building 16,105.
+
+## D5-012: What the reconcile check computes and records
+- **Date:** 2026-11-26 | **Status:** applied
+- **Decision:** per line, the exact median of actual_worth per calendar month (percentile_cont(0.5) WITHIN GROUP, month from trunc(instance_date, 'MM')) is joined to the index month (to_date(first_date_of_month)). gap_pct = 100 * (median / index_value - 1). The index text is read with try_cast to DOUBLE, and months with a NULL or non-positive index are skipped. The check returns one four-key dict per line with months compared, mean absolute gap, maximum absolute gap with its month, and first and last month. passed means at least one month was compared. The check does not fail on the size of the gap.
+- **Why:** the index is a different measure from ours, so a gap is a finding to record, not an error. A median is computed at the grain shown (month and line) and never averaged from smaller medians.
+- **Rejected:** percentile_approx. The exact median for the Flat line ran 247 months in 1.9 seconds on serverless, so there is no accuracy to record. Failing on a gap threshold, because no threshold can be justified from the data.
+- **Design:** check_reconcile does not import run_all.py, to avoid a circular import once run_all.py imports it. It catches its own errors into the dict, and table names are function defaults so a break test can pass a TEMP VIEW. It returns a list, so main uses extend.
+
+## D5-013: The reconcile check runs inside the run_checks job
+- **Date:** 2026-11-26 | **Status:** applied (run_all.main calls check_reconcile)
+- **Decision:** main extends its results with the three reconcile dicts, so the gap is measured again on every run. One run now writes 73 rows (70 + 3).
+- **Why:** the gap is measured again on every run of run_checks, so a change in the fact shows up without anyone having to remember a manual check. A scratch notebook runs only when I open it.
+- **Rejected:** running it only from a scratch notebook and writing the gap once in this file, because the number would go stale.
+- **Proof:** one run_checks run wrote 73 rows, 0 failed (the two runs before wrote 70 and 63). Run time was 2m 16s against 2m 3s for the previous run. These are single runs, so the difference is not proven to come from this check.
+
+## D5-014: Reconcile results and how they were verified
+- **Date:** 2026-11-26 | **Status:** measured
+- **Result:** every line compared 159 months (2011-03-01 to 2024-05-01), the whole index range. flat: mean absolute gap 13.4%, maximum 34.1% in 2018-09. villa_a: mean 23.4%, maximum 77.4% in 2015-07. villa_b: mean 11.9%, maximum 32.9% in 2018-06. villa_b is closer to the index than villa_a. This does not show which definition of Villa the index uses.
+- **Own-query check (flat, 2018-09):** a separate query with a date range instead of trunc found 1,530 sales rows, median 715,000 and index value 1,084,357. The gap is 100 * (715,000 / 1,084,357 - 1) = -34.06%, which matches the 34.1% the check printed. The check records absolute values, so the sign of the other gaps is not stored.
+- **Break test:** every actual_worth multiplied by 10 in a session-only TEMP VIEW, passed as fact. Mean absolute gaps rose to 802.5% (flat, maximum 1,196.6% in 2021-11), 1,091.7% (villa_a, maximum 1,673.8% in 2015-07) and 862.7% (villa_b, maximum 1,218.9% in 2011-12). passed stayed True on all three lines, as designed. The fault shows only in the detail text. For villa_a the printed 1,673.8% equals 100 * (10 * 1.774 - 1), so the arithmetic of the check agrees with the healthy gap of 77.4%.
+- **Not verified:** that the index columns are a total price in AED. They are text and look like prices, but their unit is not documented in the data.
+
+## D5-015: Sales count differs from the brief
+- **Date:** 2026-11-26 | **Status:** measured, cause unknown
+- **Measured:** core.fact_transaction has 1,361,332 rows with trans_group_en = Sales (Mortgages 348,638, Gifts 65,972, total 1,775,942, no NULL actual_worth). The brief states 1,355,793 sales. The difference is 5,539.
+- **Decision:** the difference is recorded as measured. The fact is not adjusted to match the brief.
+- **Note:** 5,539 is close to the 5,721 v1-only rows, but no link between them was tested.
+
+## D5-016: Reconcile limits and a date split
+- **Date:** 2026-11-26
+- The index ends in 2024-05 and the fact runs to 2026-08, so only the overlapping months are compared.
+- A month with few sales gives a noisy median, and the check does not weight months by their count.
+- A median line and an index line can differ for real reasons (property mix, method), not only because of data faults.
+- Dates before 2000 split into two different groups. Impossible years: 4 rows, all v2, 1416-07-02 to 1422-11-23 (the D5-004 and D5-010 number). Old but plausible years: 5,759 rows, v1 3 (1999) and v2 5,756 (1966-01-18 to 1999-12-29), kept and not investigated. Together 5,763. Both groups fall before the index starts, so neither affects the reconcile.
+- Whether the blank Villa sub-type is a real NULL or the text null is not verified. It does not change any reconcile line.
+
 

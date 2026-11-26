@@ -25,6 +25,10 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | Row hash | `sha2(concat_ws('\|', coalesce(cast(c AS STRING), '<NULL>'), ...), 256)` |
 | Liquid clustering | `CREATE TABLE t (...) CLUSTER BY (col1, col2);` (never with PARTITIONED BY or ZORDER) |
 | Close old row (SCD2) | `MERGE INTO h USING s ON h.id = s.id AND h.is_current = true WHEN MATCHED AND h.hash <> s.hash THEN UPDATE SET valid_to = :ts, is_current = false` |
+| Exact median | `percentile_cont(0.5) WITHIN GROUP (ORDER BY col)` (exact, never average medians) |
+| Calendar month of a date | `trunc(date_col, 'MM')` |
+| Value from the row with the largest other value | `max_by(month, abs(gap_pct))` |
+| Text to number, bad text becomes NULL | `try_cast(col AS DOUBLE)` |
 
 
 ### PySpark
@@ -129,6 +133,9 @@ def check_x(spark):
 | Daily rows vanished from stg | the bulk build overwrites the table, so run bulk first and daily second |
 | Did an empty MERGE write anything | `DESCRIBE HISTORY t` (an empty MERGE and an empty INSERT still add a version) |
 | A break test passes when it should fail | the planted fault is invisible to the check: build it from rows the check looks at |
+| Two counts look like a mismatch | check whether they answer different questions, then split the count (for example by year band) before editing a note |
+| A check passes but a fault is planted | the check records a measure and does not fail on it: read its detail text |
+| A check returns a list and main breaks | use results.extend, not results.append |
 
 
 ## Part C: shortcuts and rules that save time
@@ -163,3 +170,7 @@ def check_x(spark):
 - Test a merge on scratch copies by passing the table name as a parameter with the real table as the default.
 - A hash is for "did it change", not for identity. The key stays transaction_id.
 - A fact change path needs a test on real rows, not only end-state checks.
+- A median is computed at the grain shown. Never average medians.
+- A check can record a gap without failing. Read the detail, and break-test it by reading the detail.
+- A check module does not import run_all.py (circular import).
+- Check one month of a measure with a separate query that uses different filters.

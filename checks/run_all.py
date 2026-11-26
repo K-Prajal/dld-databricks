@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 from etl.migrate import list_migrations, get_applied, verify_applied
 from etl.conform import STG_COLUMNS, QUARANTINE_COLUMNS
+from checks.check_reconcile import check_reconcile
 
 EXPECTED_SCHEMAS = ["raw", "stg", "core", "mart", "meta"]
 EXPECTED_VOLUMES = ["landing", "checkpoints"]
@@ -616,6 +617,7 @@ def main(spark, sql_dir):
     results.append(check_fact_project_sentinels(spark))
     results.append(check_fact_rows_match_stg(spark))
     results.append(check_daily_bulk_duplicate(spark))
+    results.extend(check_reconcile(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
     schema = "run_id string, checked_at timestamp, check_name string, target string, passed boolean, detail string"

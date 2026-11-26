@@ -389,3 +389,38 @@
 - Same deal under a daily id and a bulk id: detected, not fixed.
 - 12,141 rows with a project name found only in another area get -1.
 - Explain-back: SCD1 vs SCD2, names out of the hash, liquid clustering vs partitioning, averaging medians, hash vs key, empty MERGE commit.
+
+**Explain-back (D5)**
+- SCD1 vs SCD2: SCD1 overwrites and the old value is gone. SCD2 closes the old row and adds a current one, so I can ask what a value was before a change. fact_transaction is SCD1-like (overwritten, with _last_changed_at) and fact_transaction_history is SCD2.
+- Names out of the hash: names are display text and area_id is the fact. A hashed rename would close and reopen history rows for deals that did not change, and history does not even hold the names. The cost is that a change only in an unhashed column never reaches the fact.
+- Hash vs key: 1,775,942 ids and 1,689,744 distinct hashes, so 86,198 rows share a hash with another row. They are different deals that look the same on the 19 hashed columns, not duplicates and not collisions. The id is the key, the hash only answers "did this id change".
+- Clustering: fact by (instance_date, area_id) for the mart, history by (transaction_id) for the close step. The cost is that the fact MERGE on transaction_id skips files less well. CLUSTER BY is not mixed with PARTITIONED BY or ZORDER because the docs make them incompatible. Not verified: how well the tables are clustered on disk (OPTIMIZE comes later).
+- Empty MERGE: it still writes a version, which shows only that a statement ran. Zero metrics look the same on a healthy no-change day and on an empty source. If stg were empty, nothing would be deleted (no NOT MATCHED BY SOURCE) and fact_rows_match_stg would fail. Reasoned from the code, not tested.
+
+**Reconcile check (D5 continued)**
+
+**Done**
+- Built checks/check_reconcile.py: three median lines (flat, villa_a, villa_b) compared with raw.sale_index_v2, 159 months each. Mean absolute gaps 13.4%, 23.4% and 11.9%.
+- Checked one month by an independent query (flat, 2018-09: 1,530 sales rows, median 715,000, index 1,084,357, gap -34.06%), and broke the check once with prices multiplied by 10 (flat mean gap 13.4% to 802.5%).
+- Added the check to run_all.py through a _new file: 73 rows per run, 0 failed.
+- Split the dates before 2000: 4 impossible years (all v2) and 5,759 old but plausible dates.
+
+**Learned**
+- An exact median can be cheap enough: 247 months in 1.9 seconds, so percentile_approx is not needed. Measure before choosing the approximate function.
+- A median is never averaged. Compute it at the grain shown.
+- A check can record a measurement and still pass. Then a fault only shows in the detail, so the break test has to read the detail, not passed.
+- A break test for a gap formula: multiply the input by 10 and deduce the new gap by hand (a ratio of 0.66 becomes 6.6, a gap of +560%).
+- A check that returns a list is added with extend. append would nest the list.
+- A check module must not import run_all.py, otherwise run_all.py importing it makes a circle.
+- Two counts that look like a mismatch can answer two questions: "before 2000" is not the same as "impossible years 1416 to 1422". Split the count before editing a note.
+- An answer from a Genie question describes our tables only. It cannot tell what DLD's index means.
+ - A check reproduced by a different query is stronger evidence: the own-query check used a date range and a separate index read, so a shared filter mistake could not hide.
+
+**Mistakes to remember**
+- Predicted the healthy case for a break test that multiplied prices by 10 (said the mean gap would stay about the same).
+- Gave "that is how we designed it" as the whole reason, without saying why passed does not depend on the gap.
+
+**Still open**
+- The 5,539 difference between 1,361,332 sales and the brief's 1,355,793: cause unknown.
+- 5,759 dates from 1966 to 1999: kept, not investigated.
+- Whether the index columns are a total price in AED: not verified.
