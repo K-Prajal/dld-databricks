@@ -22,6 +22,8 @@ SOURCE_COLUMNS = [
 
 NULL_MARKER = "<NULL>"
 SEPARATOR = "|"
+HISTORY_TABLE = "dld.core.fact_transaction_history"
+FACT_TABLE = "dld.core.fact_transaction"
 
 
 def _hash_expr(alias="t"):
@@ -70,12 +72,10 @@ def build_source(spark):
     WHERE rn = 1
     """)
 
-HISTORY_TABLE = "dld.core.fact_transaction_history"
 
-
-def merge_history(spark, run_ts, source_view="fact_source"):
+def merge_history(spark, run_ts, source_view="fact_source", history=HISTORY_TABLE):
     spark.sql(f"""
-    MERGE INTO {HISTORY_TABLE} h
+    MERGE INTO {history} h
     USING {source_view} s
       ON h.transaction_id = s.transaction_id AND h.is_current = true
     WHEN MATCHED AND h.record_hash <> s.record_hash THEN
@@ -84,30 +84,28 @@ def merge_history(spark, run_ts, source_view="fact_source"):
     cols = ", ".join(["transaction_id", "record_hash"] + HASH_COLUMNS)
     s_cols = ", ".join(f"s.{c}" for c in ["transaction_id", "record_hash"] + HASH_COLUMNS)
     spark.sql(f"""
-    INSERT INTO {HISTORY_TABLE} ({cols}, valid_from, valid_to, is_current)
+    INSERT INTO {history} ({cols}, valid_from, valid_to, is_current)
     SELECT {s_cols}, :ts, NULL, true
     FROM {source_view} s
     WHERE NOT EXISTS (
-      SELECT 1 FROM {HISTORY_TABLE} h
+      SELECT 1 FROM {history} h
       WHERE h.transaction_id = s.transaction_id AND h.is_current = true
     )
     """, args={"ts": run_ts})
     r = spark.sql(f"""
     SELECT count(*) AS total_rows,
            sum(CASE WHEN is_current THEN 1 ELSE 0 END) AS current_rows
-    FROM {HISTORY_TABLE}
+    FROM {history}
     """).first()
     return {"total_rows": r.total_rows, "current_rows": r.current_rows}
 
-FACT_TABLE = "dld.core.fact_transaction"
 
-
-def merge_fact(spark, run_ts, source_view="fact_source"):
+def merge_fact(spark, run_ts, source_view="fact_source", fact=FACT_TABLE):
     set_cols = ", ".join(f"f.{c} = s.{c}" for c in SOURCE_COLUMNS if c != "transaction_id")
     insert_cols = ", ".join(SOURCE_COLUMNS + ["_first_loaded_at", "_last_changed_at"])
     insert_vals = ", ".join([f"s.{c}" for c in SOURCE_COLUMNS] + [":ts", ":ts"])
     spark.sql(f"""
-    MERGE INTO {FACT_TABLE} f
+    MERGE INTO {fact} f
     USING {source_view} s
       ON f.transaction_id = s.transaction_id
     WHEN MATCHED AND f.record_hash <> s.record_hash THEN
@@ -119,7 +117,7 @@ def merge_fact(spark, run_ts, source_view="fact_source"):
     SELECT count(*) AS total_rows,
            count(DISTINCT transaction_id) AS distinct_ids,
            sum(CASE WHEN _last_changed_at = _first_loaded_at THEN 1 ELSE 0 END) AS never_changed
-    FROM {FACT_TABLE}
+    FROM {fact}
     """).first()
     return {"total_rows": r.total_rows, "distinct_ids": r.distinct_ids,
             "never_changed": r.never_changed}
