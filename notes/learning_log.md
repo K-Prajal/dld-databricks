@@ -243,7 +243,7 @@
 - patterns.md: conf.get default does not protect, a pinned install can downgrade.
 - Skills checklist.
 
-## D2 Steps 6 to 11 (dates: fill in)
+## D2 Steps 6 to 11
 
 **Done**
 - Designed the load on paper first: rules for every case, then the tool and the hand-off.
@@ -300,7 +300,12 @@
 - Found that decisions.md still held D2-007 and D2-008, which contradict all-STRING.
 
 **Still open**
-- Explain-back for registry, order of steps, collect-then-raise. Genie tasks G1, G3 and G4. Skills checklist. Topic 5 note ("separate catalog" is wrong, D2 is inside dld). Reword and commit d2_extract and the notes.
+- Genie tasks G1, G3 and G4. Skills checklist. Topic 5 note ("separate catalog" is wrong, D2 is inside dld). Reword and commit d2_extract and the notes.
+
+**Explain-back (D2, closed 2026-11-26)**
+- Registry decides, log records: the registry is state, a hash gate that stops the same content loading twice, because raw loads append. The log is evidence only and gates nothing. If the log decided, one lost log row would duplicate or skip a load. The same bytes under a new name give the same SHA-256, so the registry skips it: the path is where I saw the content, the hash is the content.
+- Order of steps: table (migrations), then load, then register, then log, with a crash-table row around every attempt. "Registered" must always imply "loaded". The dangerous gap is loaded-but-crashed-before-registering, which would duplicate the load next run, and the crash table plus its checks catch it. ACID covers one commit, not the sequence.
+- Collect-then-raise: every check returns rows, failures become data through their own try/except, all rows share one run_id, the batch is written first, and main raises last. A red run still leaves the full evidence in check_run.
 
 
 ## D3 Dimensions, crosswalk, bridges, checks (2026-11-24)
@@ -334,8 +339,14 @@
 - 16,334 buildings name a project missing from projects_v2 (cause unknown).
 - 1 developer id exists in neither v1 nor v2.
 - Rung 5 untested. Arabic normalisation not verified. is_free_hold not profiled.
-- Explain-back: stale table vs correct code, "> 0" filter, sentinel inflation, TEMP VIEW break tests, n_keys check.
 - Skills checklist, patterns.md additions.
+
+**Explain-back (D3, closed 2026-11-26)**
+- Stale table vs correct code: a table is the output of the last code that wrote it. Fixing build_bridges.py did not add the missing project to name_project_bridge until the table was rebuilt. Code correct is not data correct: rebuild, then count again.
+- "> 0" filter: excluding sentinels with key > 0 also dropped a real project with a negative id. The real filter is NOT IN (-1, -2): exclude exactly the two designed sentinels, nothing else.
+- Sentinel inflation: the -1 and -2 rows exist in every dimension and point at themselves, so a naive dangling-key count is 1 too high per link. The sentinel is a designed row, not a fault. Filter the child's own sentinel key before counting.
+- TEMP VIEW break tests: the break views live only in my session, so the job that runs after sees the real tables. The break proves the check can fail; the job proves it passes on real data.
+- n_keys: a column compared with itself can never fail. Recompute the truth with count(DISTINCT key) per name from the bridge rows and compare the stored value against that.
 
 
 ## D4 Staging (2026-11-25)
@@ -424,3 +435,9 @@
 - The 5,539 difference between 1,361,332 sales and the brief's 1,355,793: cause unknown.
 - 5,759 dates from 1966 to 1999: kept, not investigated.
 - Whether the index columns are a total price in AED: not verified.
+
+## D5 close-out: count differences and documented limits
+- **Built:** grouped the fact's Sales by source and compared raw v2 counts with the brief (D5-017). Recorded the dim_building limit (D5-018) and the profiling-cell deviation (D2-027).
+- **What broke:** the fact held 5,539 more sales than the brief and I had no split. Raw v2 itself is 20 sales below the brief, and the brief's own reg_type pair sums 27 above its row count.
+- **Why:** the fact is v2 plus v1-only plus daily rows. By source the extra sales are 5,541 (v1-only) and 18 (daily), 5,559 in total. 5,559 minus the 20 raw gap gives 5,539.
+- **Learned:** a total can hide two separate differences, so split a difference by source and check that each part adds up. A limit I accept is written down with its reason and its next step.

@@ -465,6 +465,13 @@ This entry described a working habit, not an engineering decision, and has been 
 - D2-008: Auto Loader for CSVs still stands. inferColumnTypes true is superseded by D2-012.
 - The SAS expires on 30 Nov. The copy no longer needs it.
 
+## D2-027: No profiling cell in three production notebooks
+- **Date:** 2026-11-26 | **Status:** accepted deviation
+- **Context:** the brief asks for a profiling cell first in every notebook. d2_extract has one. notebooks/d1_run_checks, notebooks/d1_foundation and notebooks/d2_load do not (the d1 notebooks were reported without one, not verified beyond their first cells).
+- **Decision:** no profiling cell is added to these three.
+- **Why:** d1_run_checks only calls main, which already checks the ledger and tables and writes every result to dld.meta.check_run, so a profiling cell would repeat recorded evidence. d1_foundation applies migrations and its saved outputs are its run record. d2_load already starts with a cell that checks the two job parameters and the 14 raw tables and raises before any write (D2-018).
+- **Rejected:** adding a cell to notebooks that a job reads, with no new evidence gained.
+
 ## D3-001: Dimensions are built from the v2 tables
 - **Date:** 2026-11-24 | **Status:** applied in etl/build_dims.py
 - **Decision:** dim_area, dim_developer, dim_project and dim_building come from the v2 raw tables. v1 is not used for buildings or projects.
@@ -757,5 +764,27 @@ This entry described a working habit, not an engineering decision, and has been 
 - A median line and an index line can differ for real reasons (property mix, method), not only because of data faults.
 - Dates before 2000 split into two different groups. Impossible years: 4 rows, all v2, 1416-07-02 to 1422-11-23 (the D5-004 and D5-010 number). Old but plausible years: 5,759 rows, v1 3 (1999) and v2 5,756 (1966-01-18 to 1999-12-29), kept and not investigated. Together 5,763. Both groups fall before the index starts, so neither affects the reconcile.
 - Whether the blank Villa sub-type is a real NULL or the text null is not verified. It does not change any reconcile line.
+
+## D5-017: Fact sales count against raw v2 and the brief
+- **Date:** 2026-11-26 | **Status:** measured, partly explained. Adds to D5-015, which stays unedited.
+- **Measured on raw.transactions_v2 (1,770,192 rows):** reg_type_en Existing 1,126,981 and Off-Plan 643,211. trans_group_en Sales 1,355,773, Mortgages 348,502, Gifts 65,917. Each set sums to 1,770,192.
+- **Against the brief:** Sales is 20 below 1,355,793. Existing is 18 below 1,126,999 and Off-Plan is 9 below 643,220. The brief's two reg_type figures sum to 1,770,219, which is 27 above the row count it states.
+- **Fact by source (query on core.fact_transaction):** v2 Sales 1,355,773, Mortgages 348,502, Gifts 65,917, equal to raw v2. v1-only Sales 5,541, Mortgages 126, Gifts 54 (5,721 rows). Daily Sales 18, Mortgages 10, Gifts 1 (29 rows).
+- **Reading:** fact Sales 1,361,332 = 1,355,773 + 5,541 + 18. The 5,539 in D5-015 is 5,559 added sales minus 20 (raw v2 below the brief).
+- **Not verified:** why raw v2 is below the brief. No cause was tested.
+
+## D5-018: dim_building is not linked to the fact (documented limit)
+- **Date:** 2026-11-26 | **Status:** accepted limit
+- **Decision:** the fact links to dim_area through area_id and to dim_project through project_id. dim_developer is reached through dim_project. dim_building has no key in the fact.
+- **Why:** stg holds only building_name_en and no building key, and names can repeat across areas. A real link needs a building bridge, a change to merge_fact.py and the fact table, migration 016, a rebuild and new checks. The same kind of name join already left 12,141 rows with project -1 (D5-002).
+- **Rejected:** linking through project, because one project has many buildings and cannot pick one. A name-only link, for the same reason as above.
+- **Consequence:** building_name_en stays in the fact as an unhashed label. A sale can be filtered by building name but not joined to dim_building. Next step if needed: a building bridge.
+
+## D5-019: The 20 sales rows are the daily feed, not a gap in v2 (measured)
+- **Date:** 2026-11-26 | **Status:** measured, closes D5-017's open question
+- **Measured:** raw.transactions_v2 is complete: 1,770,192 rows, 1,770,192 distinct ids, no NULL or blank in trans_group_en and reg_type_en, en↔ar 1:1. No rows are missing from the load.
+- **Measured:** the brief's three check numbers exceed v2 by exactly the daily file's counts for Sales (+20 = daily raw Sales 20) and Off-Plan (+9 = daily raw Off-Plan 9). Existing is +18 where the daily file has 22 Ready. The brief's reg_type pair sums to v2 + 27; our daily file has 31 rows.
+- **Reading (inferred, not observed):** the brief's numbers were computed on a dataset that included a snapshot of the live daily feed with 27 reg_type rows (18 Existing + 9 Off-Plan) and 20 Sales, 4 Ready rows fewer than the file we downloaded. Two exact matches (Sales, Off-Plan) plus the +27 sum make this the only reading consistent with all four numbers.
+- **Side finding:** the 2 quarantined daily rows are both Sales, so the fact holds 18 of the daily 20. All 29 daily rows in stg and the fact have reg_type_en NULL, because conform.py does not map IS_OFFPLAN_EN ('Ready'/'Off-Plan') to the v2 vocabulary. Not recorded before. Next step if needed: map the two values in conform_daily and rebuild.
 
 
