@@ -4,7 +4,7 @@ from etl.registry import (
 )
 from etl.load_log import log_outcome
 
-# Constants: relative path to three-part table name (decision 23)
+# Constants: relative path to three-part table name (D2-014)
 CSV_TARGETS = {
     "extract-1/Buildings.csv": "dld.raw.buildings_v1",
     "extract-1/Developers.csv": "dld.raw.developers_v1",
@@ -105,7 +105,7 @@ def run_csv_load(spark, root, run_id, checkpoint_root, targets=CSV_TARGETS):
 
     plan = plan_files(list_csv_files(root), hash_of, get_registry(spark), targets)
 
-    # skipped and refused go to the log at once (decision 26)
+    # skipped and refused go to the log at once (D2-017)
     to_load = {}
     for p, (action, reason) in plan.items():
         table = targets.get(p, "unknown")
@@ -117,7 +117,7 @@ def run_csv_load(spark, root, run_id, checkpoint_root, targets=CSV_TARGETS):
         else:
             to_load.setdefault(table, []).append(p)
 
-    # one stream per table (decision 27)
+    # one stream per table (D2-014)
     for table, paths in to_load.items():
         ckpt = checkpoint_root.rstrip("/") + "/" + table.split(".")[-1]
         try:

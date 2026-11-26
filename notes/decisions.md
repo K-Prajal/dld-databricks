@@ -78,7 +78,7 @@ each area of Dubai, and how does each area compare with the whole market?
 - Check sample sizes once real data is loaded. If many groups
   have very few sales, note it as a known limit.
 
-  ## D1-005: Shape of the migration ledger
+## D1-005: Shape of the migration ledger
 **Date:** 2026-10-16
 
 **Decision:** `dld.meta.schema_migration` has three columns, all NOT NULL: `file_name`, `file_hash` (SHA-256, 64 hex characters) and `applied_at`. `file_name` is the key. Files are numbered with zero padding (`001_`, `004_`), so sorting by name gives the right order and gaps are allowed.
@@ -169,10 +169,10 @@ each area of Dubai, and how does each area compare with the whole market?
 
 **Why:** On Windows, Git can add `\r` to line endings, which changes a file's hash without any real edit.
 
-## D1-015: LinkedIn verification done, option A for the data
+## D1-015: Withdrawn
 **Date:** 2026-10-19
 
- I get the SAS URL from my mentor after D1.
+This entry was a status note, not a decision. The data source is recorded in D2-009 and D2-010.
 
 ## D1-016: Tests run inside Databricks
 **Date:** 2026-10-21
@@ -272,11 +272,10 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Rejected:** `'header'` as an option name — silently ignored (the real option is `headerRows`). Unknown options fail silently: dangerous.
 - **Open question for Step 3:** the PDF wants raw tables with real names AND all-text columns; the engine offers one or the other.
 
-## D2-006: Prediction as a first-line comment; TYPE cells stay the default
-- **Date:** 2026-11-05
-- **Decision:** every cell that runs in this project starts with a comment line holding the written prediction — the run's timestamp proves the prediction came first. TYPE cells (I type to learn) remain the default; a cell delivered directly into the notebook by the assistant happens only when chat formatting breaks, is labelled, and is the exception.
-- **Rejected:** predicting after running, or not at all (three predictionless runs today).
-- **Division of learning:** prediction, run and comparison are always mine; typing is glue, not the learning.
+## D2-006: Withdrawn
+**Date:** 2026-11-05
+
+This entry described a working habit, not an engineering decision, and has been withdrawn.
 
 ## D2-007: Raw tables keep the reader's inferred types
 - **Date:** 2026-11-05 | **Status:** decided after mentor guidance; reverses my first Step 3 choice
@@ -421,10 +420,8 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Results:** the orphan check failed only buildings_v1 (190,573 rows), check 2 named Projects.csv and check 3 named Developers.csv. Nothing was created in dld.
 - **Healthy proof:** the run_checks job added 34 rows and 34 passed.
 
-## D2-021: Safe-edit order and Genie rule
-- **Date:** 2026-11-18 | **Status:** agreed
+## D2-021: Safe-edit order
 - **Job-read files:** never paste new code straight into checks/run_all.py. Create checks/run_all_new.py, paste the full file, test from d2_scratch with importlib.reload, copy into the real file, delete the _new file, commit only the real file, run the job once.
-- **Genie:** fact-finding only, in three levels. Accept (shows query and output). Glance (I read the raw output). Check (anything for decisions.md, a write to dld, or an interview). One Genie chat, with genie_log.txt in "dld scrathwork", never in Git.
 
 ## D2-022: Learn catalog cleanup
 - **Date:** 2026-11-18 | **Status:** done
@@ -473,6 +470,7 @@ each area of Dubai, and how does each area compare with the whole market?
 - **Decision:** dim_area, dim_developer, dim_project and dim_building come from the v2 raw tables. v1 is not used for buildings or projects.
 - **Why:** only 13 property_id values are shared between buildings_v1 and buildings_v2 (190,573 in v1, 255,976 in v2). The cause is not verified (id format or really separate id spaces).
 - **Rows (including -1 and -2):** dim_area 303, dim_developer 2,374, dim_project 3,041, dim_building 255,978. Duplicate keys and bad keys: 0 in every source.
+- **Exception:** D3-003 adds the 26 developer ids that exist only in developers_v1 to dim_developer.
 
 ## D3-002: Missing keys use two sentinel rows
 - **Date:** 2026-11-24 | **Status:** applied (migration 011)

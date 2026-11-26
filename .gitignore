@@ -217,10 +217,10 @@ marimo/_lsp/
 __marimo__/
 
 # Project: keep secrets and data out of Git
-   .env
-   *.csv
-   *.xlsx
-   dld/
+.env
+*.csv
+*.xlsx
+dld/
 
 # Streamlit
 .streamlit/secrets.toml

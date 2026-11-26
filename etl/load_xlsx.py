@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from etl.registry import file_sha256, get_registry, decide, register_file
 from etl.load_log import log_outcome
 
-# Constants: relative path to table name (decision 3, the Strict file is not here on purpose)
+# Constants: relative path to table name (D2-014, the Strict file is not here on purpose)
 XLSX_TARGETS = {
     "extract-2/buildings_2026-08-21_17-25-37_0001.xlsx": "dld.raw.buildings_v2",
     "extract-2/developers_2026-08-19_17-33-00_0001.xlsx": "dld.raw.developers_v2",
@@ -101,7 +101,7 @@ def run_xlsx_load(spark, root, run_id, targets=XLSX_TARGETS, strict_targets=STRI
 
     plan = plan_xlsx(list_xlsx_files(root), hash_of, get_registry(spark), all_targets)
 
-    # skipped and refused go to the log at once (decision 26)
+    # skipped and refused go to the log at once (D2-017)
     to_load = []
     for p, (action, reason) in plan.items():
         table = all_targets.get(p, "unknown")
