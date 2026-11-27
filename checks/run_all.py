@@ -74,6 +74,34 @@ FACT_HISTORY_TABLE = "dld.core.fact_transaction_history"
 DIM_PROJECT_TABLE = "dld.core.dim_project"
 DAILY_SOURCE = "daily"
 
+MART_SALE_TABLE = "dld.mart.sale"
+MART_DIM_DATE_TABLE = "dld.mart.dim_date"
+MART_PRICE_TABLE = "dld.mart.price_monthly"
+MART_PCT_AREA_TABLE = "dld.mart.price_percentiles_monthly"
+MART_PCT_DUBAI_TABLE = "dld.mart.price_percentiles_dubai_monthly"
+MART_MARKET_TABLE = "dld.mart.market_monthly"
+MART_REFRESH_LOG_TABLE = "dld.mart.refresh_log"
+MART_GRAIN_KEYS = {
+    MART_DIM_DATE_TABLE: "the_date",
+    MART_PRICE_TABLE: "area_id, month_start, property_type_en, property_sub_type_en",
+    MART_PCT_AREA_TABLE: "area_id, month_start, property_type_en, property_sub_type_en",
+    MART_PCT_DUBAI_TABLE: "month_start, property_type_en, property_sub_type_en",
+    MART_MARKET_TABLE: "area_id, month_start, property_type_en, property_sub_type_en",
+}
+MART_PRICE_COLUMNS = {
+    MART_PRICE_TABLE: "mean_sqft_price",
+    MART_PCT_AREA_TABLE: "p25_price",
+    MART_PCT_DUBAI_TABLE: "p25_price",
+}
+MART_PERCENTILE_TABLES = [MART_PCT_AREA_TABLE, MART_PCT_DUBAI_TABLE]
+MART_EXPECTED_LOG_TABLES = [
+    "dld.mart.dim_date",
+    "dld.mart.price_monthly",
+    "dld.mart.price_percentiles_monthly",
+    "dld.mart.price_percentiles_dubai_monthly",
+    "dld.mart.market_monthly",
+]
+
 def could_not_run(check_name, target, error):
     return {
         "check_name": check_name,
@@ -586,6 +614,154 @@ def check_daily_bulk_duplicate(spark, fact=FACT_TABLE, daily_source=DAILY_SOURCE
         }
     except Exception as e:
         return could_not_run("daily_bulk_duplicate", fact, e)
+    
+def check_mart_grain_unique(spark, tables=MART_GRAIN_KEYS):
+    results = []
+    for table, key in tables.items():
+        try:
+            row = spark.sql(
+                f"SELECT count(*) AS total, count(DISTINCT {key}) AS keys FROM {table}"
+            ).first()
+            extra = row["total"] - row["keys"]
+            results.append({
+                "check_name": "mart_grain_unique",
+                "target": table,
+                "passed": extra == 0,
+                "detail": f"rows {row['total']}, distinct keys {row['keys']}, extra rows {extra}",
+            })
+        except Exception as e:
+            results.append(could_not_run("mart_grain_unique", table, e))
+    return results
+
+
+def check_mart_totals_match_sale(spark, market=MART_MARKET_TABLE, sale=MART_SALE_TABLE):
+    try:
+        m = spark.sql(
+            f"SELECT sum(sales_count) AS n, sum(total_value) AS v FROM {market}"
+        ).first()
+        s = spark.sql(
+            f"SELECT count(*) AS n, sum(actual_worth) AS v FROM {sale}"
+        ).first()
+        passed = m["n"] == s["n"] and m["v"] == s["v"]
+        return {
+            "check_name": "mart_totals_match_sale",
+            "target": market,
+            "passed": passed,
+            "detail": f"market sales {m['n']}, sale rows {s['n']}, market value {m['v']}, sale value {s['v']}",
+        }
+    except Exception as e:
+        return could_not_run("mart_totals_match_sale", market, e)
+
+
+def check_mart_prices_valid(spark, columns=MART_PRICE_COLUMNS):
+    results = []
+    for table, col in columns.items():
+        try:
+            n = spark.sql(
+                f"SELECT count_if({col} IS NULL OR {col} <= 0) AS n FROM {table}"
+            ).first()["n"]
+            results.append({
+                "check_name": "mart_prices_valid",
+                "target": table,
+                "passed": n == 0,
+                "detail": "ok" if n == 0 else f"{n} rows where {col} is NULL or not above 0",
+            })
+        except Exception as e:
+            results.append(could_not_run("mart_prices_valid", table, e))
+    return results
+
+
+def check_mart_percentile_order(spark, tables=MART_PERCENTILE_TABLES):
+    results = []
+    for table in tables:
+        try:
+            n = spark.sql(
+                f"SELECT count_if(p25_price > p50_price OR p50_price > p75_price "
+                f"OR p25_price IS NULL OR p50_price IS NULL OR p75_price IS NULL) AS n FROM {table}"
+            ).first()["n"]
+            results.append({
+                "check_name": "mart_percentile_order",
+                "target": table,
+                "passed": n == 0,
+                "detail": "ok" if n == 0 else f"{n} rows where p25, p50, p75 are out of order or NULL",
+            })
+        except Exception as e:
+            results.append(could_not_run("mart_percentile_order", table, e))
+    return results
+
+
+def check_mart_dubai_keys_agree(spark, area=MART_PCT_AREA_TABLE, dubai=MART_PCT_DUBAI_TABLE):
+    try:
+        cols = "month_start, property_type_en, property_sub_type_en"
+        missing_in_dubai = spark.sql(
+            f"SELECT count(*) AS n FROM (SELECT DISTINCT {cols} FROM {area}) AS a "
+            f"LEFT ANTI JOIN {dubai} AS d "
+            f"ON a.month_start = d.month_start AND a.property_type_en = d.property_type_en "
+            f"AND a.property_sub_type_en = d.property_sub_type_en"
+        ).first()["n"]
+        missing_in_area = spark.sql(
+            f"SELECT count(*) AS n FROM {dubai} AS d "
+            f"LEFT ANTI JOIN (SELECT DISTINCT {cols} FROM {area}) AS a "
+            f"ON a.month_start = d.month_start AND a.property_type_en = d.property_type_en "
+            f"AND a.property_sub_type_en = d.property_sub_type_en"
+        ).first()["n"]
+        passed = missing_in_dubai == 0 and missing_in_area == 0
+        return {
+            "check_name": "mart_dubai_keys_agree",
+            "target": dubai,
+            "passed": passed,
+            "detail": f"area keys missing in Dubai {missing_in_dubai}, Dubai keys missing in area {missing_in_area}",
+        }
+    except Exception as e:
+        return could_not_run("mart_dubai_keys_agree", dubai, e)
+
+
+def check_mart_dim_date_complete(spark, dim=MART_DIM_DATE_TABLE, sale=MART_SALE_TABLE):
+    try:
+        d = spark.sql(
+            f"SELECT count(*) AS n, min(the_date) AS lo, max(the_date) AS hi FROM {dim}"
+        ).first()
+        s = spark.sql(
+            f"SELECT min(instance_date) AS lo, max(instance_date) AS hi FROM {sale}"
+        ).first()
+        expected = (s["hi"] - s["lo"]).days + 1
+        passed = d["n"] == expected and d["lo"] == s["lo"] and d["hi"] == s["hi"]
+        return {
+            "check_name": "mart_dim_date_complete",
+            "target": dim,
+            "passed": passed,
+            "detail": f"rows {d['n']}, expected {expected}, calendar {d['lo']} to {d['hi']}, sales {s['lo']} to {s['hi']}",
+        }
+    except Exception as e:
+        return could_not_run("mart_dim_date_complete", dim, e)
+
+
+def check_mart_refresh_log_latest(spark, log=MART_REFRESH_LOG_TABLE, expected=MART_EXPECTED_LOG_TABLES):
+    try:
+        run_id = spark.sql(
+            f"SELECT run_id FROM {log} ORDER BY refreshed_at DESC LIMIT 1"
+        ).first()["run_id"]
+        rows = spark.sql(
+            f"SELECT target_table, rows_written FROM {log} WHERE run_id = '{run_id}'"
+        ).collect()
+        logged = {r["target_table"]: r["rows_written"] for r in rows}
+        findings = []
+        if len(rows) != len(expected) or set(logged) != set(expected):
+            findings.append(f"run has {len(rows)} rows, tables {sorted(logged)}")
+        for table in expected:
+            if table in logged:
+                now_rows = spark.sql(f"SELECT count(*) AS n FROM {table}").first()["n"]
+                if now_rows != logged[table]:
+                    findings.append(f"{table}: logged {logged[table]}, now {now_rows}")
+        return {
+            "check_name": "mart_refresh_log_latest",
+            "target": log,
+            "passed": not findings,
+            "detail": "ok" if not findings else "; ".join(findings),
+        }
+    except Exception as e:
+        return could_not_run("mart_refresh_log_latest", log, e)
+    
 
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
@@ -617,6 +793,13 @@ def main(spark, sql_dir):
     results.append(check_fact_project_sentinels(spark))
     results.append(check_fact_rows_match_stg(spark))
     results.append(check_daily_bulk_duplicate(spark))
+    results.extend(check_mart_grain_unique(spark))
+    results.append(check_mart_totals_match_sale(spark))
+    results.extend(check_mart_prices_valid(spark))
+    results.extend(check_mart_percentile_order(spark))
+    results.append(check_mart_dubai_keys_agree(spark))
+    results.append(check_mart_dim_date_complete(spark))
+    results.append(check_mart_refresh_log_latest(spark))
     results.extend(check_reconcile(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
