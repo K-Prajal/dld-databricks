@@ -1,0 +1,887 @@
+{
+  "datasets": [
+    {
+      "name": "c2a8916f",
+      "displayName": "Dubai Unit Flat Prices and Sales Trends Monthly",
+      "queryLines": [
+        "WITH latest AS (\r\n",
+        "  SELECT max(the_date) AS d FROM dld.mart.dim_date\r\n",
+        "),\r\n",
+        "cutoff AS (\r\n",
+        "  SELECT\r\n",
+        "    CASE\r\n",
+        "      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\r\n",
+        "        THEN trunc(d, 'MM')\r\n",
+        "      ELSE add_months(trunc(d, 'MM'), -1)\r\n",
+        "    END AS last_full_month\r\n",
+        "  FROM latest\r\n",
+        "  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\r\n",
+        "  GROUP BY d\r\n",
+        "),\r\n",
+        "n AS (\r\n",
+        "  SELECT month_start, sum(sales_count) AS sales\r\n",
+        "  FROM dld.mart.market_monthly\r\n",
+        "  WHERE property_type_en = 'Unit' AND property_sub_type_en = 'Flat'\r\n",
+        "  GROUP BY month_start\r\n",
+        ")\r\n",
+        "SELECT p.month_start, p.p25_price, p.p50_price, p.p75_price, n.sales\r\n",
+        "FROM dld.mart.price_percentiles_dubai_monthly p\r\n",
+        "CROSS JOIN cutoff c\r\n",
+        "JOIN n ON n.month_start = p.month_start\r\n",
+        "WHERE p.property_type_en = 'Unit'\r\n",
+        "  AND p.property_sub_type_en = 'Flat'\r\n",
+        "  AND p.month_start > add_months(c.last_full_month, -60)\r\n",
+        "  AND p.month_start <= c.last_full_month\r\n",
+        "ORDER BY p.month_start ASC"
+      ]
+    },
+    {
+      "name": "a728510d",
+      "displayName": "monthly_sales_and_value",
+      "queryLines": [
+        "WITH latest AS (\r\n",
+        "  SELECT max(the_date) AS d FROM dld.mart.dim_date\r\n",
+        "),\r\n",
+        "cutoff AS (\r\n",
+        "  SELECT\r\n",
+        "    CASE\r\n",
+        "      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\r\n",
+        "        THEN trunc(d, 'MM')\r\n",
+        "      ELSE add_months(trunc(d, 'MM'), -1)\r\n",
+        "    END AS last_full_month\r\n",
+        "  FROM latest\r\n",
+        "  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\r\n",
+        "  GROUP BY d\r\n",
+        ")\r\n",
+        "SELECT\r\n",
+        "  m.month_start,\r\n",
+        "  sum(m.sales_count) AS sales_count,\r\n",
+        "  sum(m.total_value) AS total_value\r\n",
+        "FROM dld.mart.market_monthly m\r\n",
+        "CROSS JOIN cutoff c\r\n",
+        "WHERE m.month_start > add_months(c.last_full_month, -60)\r\n",
+        "  AND m.month_start <= c.last_full_month\r\n",
+        "GROUP BY m.month_start\r\n",
+        "ORDER BY m.month_start;"
+      ]
+    },
+    {
+      "name": "market_mix_monthly",
+      "displayName": "Dubai Monthly Sales Mix by Property Type",
+      "config": {
+        "source": "WITH latest AS (\n  SELECT max(the_date) AS d FROM dld.mart.dim_date\n), cutoff AS (\n  SELECT\n    CASE\n      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\n        THEN trunc(d, 'MM')\n      ELSE add_months(trunc(d, 'MM'), -1)\n    END AS last_full_month\n  FROM latest\n  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\n  GROUP BY d\n) SELECT m.month_start, m.property_type_en,\n  m.sales_count AS monthly_sales, m.total_value AS monthly_value\nFROM dld.mart.market_monthly m CROSS JOIN cutoff c WHERE m.month_start > add_months(c.last_full_month, -60)\n  AND m.month_start <= c.last_full_month\n  AND m.property_type_en <> '(not stated)'",
+        "measures": [
+          {
+            "name": "sales_count",
+            "expr": "SUM(monthly_sales)"
+          },
+          {
+            "name": "total_value",
+            "expr": "SUM(monthly_value)",
+            "format": {
+              "type": "currency",
+              "currencyCode": "AED",
+              "abbreviation": "compact"
+            }
+          }
+        ],
+        "version": "1.1",
+        "comment": "Monthly sales mix by property type from dld.mart.market_monthly, last 60 full months. '(not stated)' property types excluded. Read-only over the mart.",
+        "dimensions": [
+          {
+            "name": "month_start",
+            "expr": "month_start"
+          },
+          {
+            "name": "property_type_en",
+            "expr": "property_type_en"
+          }
+        ]
+      }
+    },
+    {
+      "name": "offplan_share_monthly",
+      "displayName": "Dubai Off-plan Share by Month",
+      "config": {
+        "source": "WITH latest AS (\n  SELECT max(the_date) AS d FROM dld.mart.dim_date\n), cutoff AS (\n  SELECT\n    CASE\n      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\n        THEN trunc(d, 'MM')\n      ELSE add_months(trunc(d, 'MM'), -1)\n    END AS last_full_month\n  FROM latest\n  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\n  GROUP BY d\n), agg AS (\n  SELECT trunc(s.instance_date, 'MM') AS month_start,\n    count(*) AS monthly_sales,\n    sum(CASE WHEN s.has_project THEN 1 ELSE 0 END) AS project_sales\n  FROM dld.mart.sale s\n  CROSS JOIN cutoff c\n  WHERE s.instance_date > add_months(c.last_full_month, -60)\n    AND s.instance_date < add_months(c.last_full_month, 1)\n  GROUP BY trunc(s.instance_date, 'MM')\n) SELECT month_start, monthly_sales, project_sales FROM agg",
+        "measures": [
+          {
+            "name": "sales_count",
+            "expr": "SUM(monthly_sales)"
+          },
+          {
+            "name": "project_sales_count",
+            "expr": "SUM(project_sales)"
+          },
+          {
+            "name": "offplan_share",
+            "expr": "SUM(project_sales) / SUM(monthly_sales)",
+            "comment": "Share of monthly sales linked to a project (off-plan proxy), 0-1 ratio.",
+            "format": {
+              "type": "percentage",
+              "decimalPlaces": {
+                "type": "exact",
+                "places": 1.0
+              }
+            }
+          }
+        ],
+        "version": "1.1",
+        "comment": "Monthly share of Dubai sales linked to a project (has_project = true, off-plan proxy) over the last 60 full months, from dld.mart.sale. Read-only over the mart.",
+        "dimensions": [
+          {
+            "name": "month_start",
+            "expr": "month_start"
+          }
+        ]
+      }
+    },
+    {
+      "name": "top_areas_12m",
+      "displayName": "Dubai Top Areas Last 12 Full Months",
+      "config": {
+        "source": "WITH latest AS (\n  SELECT max(the_date) AS d FROM dld.mart.dim_date\n), cutoff AS (\n  SELECT\n    CASE\n      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\n        THEN trunc(d, 'MM')\n      ELSE add_months(trunc(d, 'MM'), -1)\n    END AS last_full_month\n  FROM latest\n  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\n  GROUP BY d\n), agg AS (\n  SELECT m.area_id,\n    sum(m.sales_count) AS area_sales,\n    sum(m.total_value) AS area_value\n  FROM dld.mart.market_monthly m\n  CROSS JOIN cutoff c\n  WHERE m.month_start > add_months(c.last_full_month, -12)\n    AND m.month_start <= c.last_full_month\n    AND m.area_id > 0\n  GROUP BY m.area_id\n) SELECT a.name_en AS area_name, g.area_sales, g.area_value FROM agg g JOIN dld.core.dim_area a ON a.area_id = g.area_id ORDER BY g.area_sales DESC LIMIT 10",
+        "measures": [
+          {
+            "name": "sales_count",
+            "expr": "SUM(area_sales)"
+          },
+          {
+            "name": "total_value",
+            "expr": "SUM(area_value)",
+            "format": {
+              "type": "currency",
+              "currencyCode": "AED",
+              "abbreviation": "compact"
+            }
+          }
+        ],
+        "version": "1.1",
+        "comment": "Top 10 areas by sales count over the last 12 full months from dld.mart.market_monthly, joined to dld.core.dim_area for area names. Unknown/unmatched area ids (-1, -2) excluded. Read-only over the mart.",
+        "dimensions": [
+          {
+            "name": "area_name",
+            "expr": "area_name"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sqft_median_monthly",
+      "displayName": "Dubai Median Price per Sqft by Segment",
+      "config": {
+        "source": "WITH latest AS (\n  SELECT max(the_date) AS d FROM dld.mart.dim_date\n), cutoff AS (\n  SELECT\n    CASE\n      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\n        THEN trunc(d, 'MM')\n      ELSE add_months(trunc(d, 'MM'), -1)\n    END AS last_full_month\n  FROM latest\n  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\n  GROUP BY d\n), base AS (\n  SELECT trunc(s.instance_date, 'MM') AS month_start,\n    s.property_type_en || ' / ' || s.property_sub_type_en AS segment,\n    s.sqft_sale_price AS price\n  FROM dld.mart.sale s\n  CROSS JOIN cutoff c\n  WHERE s.instance_date > add_months(c.last_full_month, -60)\n    AND s.instance_date < add_months(c.last_full_month, 1)\n    AND s.sqft_sale_price > 0\n    AND s.property_type_en <> '(not stated)'\n    AND s.property_sub_type_en IS NOT NULL\n    AND s.property_sub_type_en <> '(not stated)'\n), top_segments AS (\n  SELECT segment FROM base GROUP BY segment ORDER BY count(*) DESC LIMIT 4\n), agg AS (\n  SELECT b.month_start, b.segment,\n    percentile_cont(0.50) WITHIN GROUP (ORDER BY b.price) AS median_sqft_price\n  FROM base b\n  JOIN top_segments t ON t.segment = b.segment\n  GROUP BY b.month_start, b.segment\n) SELECT month_start, segment, median_sqft_price FROM agg",
+        "measures": [
+          {
+            "name": "p50_sqft_price",
+            "expr": "SUM(median_sqft_price)",
+            "format": {
+              "type": "currency",
+              "currencyCode": "AED",
+              "decimalPlaces": {
+                "type": "exact",
+                "places": 0.0
+              }
+            }
+          }
+        ],
+        "version": "1.1",
+        "comment": "Median (p50) price per sqft by month and property segment, computed from dld.mart.sale with percentile_cont. Top 4 segments by priced sale count over the last 60 full months; '(not stated)' types/sub-types and non-positive sqft prices excluded. Read-only over the mart.",
+        "dimensions": [
+          {
+            "name": "month_start",
+            "expr": "month_start"
+          },
+          {
+            "name": "segment",
+            "expr": "segment"
+          }
+        ]
+      }
+    },
+    {
+      "name": "market_kpi_12m",
+      "displayName": "Dubai Market KPIs Last 12 Full Months",
+      "config": {
+        "version": "1.1",
+        "comment": "Headline KPIs over the last 12 full months from dld.mart.market_monthly (all property types, all areas). Read-only over the mart.",
+        "source": "WITH latest AS (\n  SELECT max(the_date) AS d FROM dld.mart.dim_date\n), cutoff AS (\n  SELECT\n    CASE\n      WHEN count(CASE WHEN x > d AND dayofweek(x) NOT IN (1, 7) THEN 1 END) = 0\n        THEN trunc(d, 'MM')\n      ELSE add_months(trunc(d, 'MM'), -1)\n    END AS last_full_month\n  FROM latest\n  LATERAL VIEW explode(sequence(d, last_day(d))) t AS x\n  GROUP BY d\n) SELECT m.sales_count AS monthly_sales, m.total_value AS monthly_value FROM dld.mart.market_monthly m CROSS JOIN cutoff c WHERE m.month_start > add_months(c.last_full_month, -12)\n  AND m.month_start <= c.last_full_month",
+        "measures": [
+          {
+            "name": "sales_count",
+            "expr": "SUM(monthly_sales)"
+          },
+          {
+            "name": "total_value",
+            "expr": "SUM(monthly_value)",
+            "format": {
+              "type": "currency",
+              "currencyCode": "AED",
+              "abbreviation": "compact"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "pages": [
+    {
+      "name": "6fd397b5",
+      "displayName": "dubai_unit_flat_percentiles",
+      "layout": [
+        {
+          "widget": {
+            "name": "dubai-total-sale-price-aed-p25-p50-p75-by-month",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "c2a8916f",
+                  "fields": [
+                    {
+                      "name": "monthly(month_start)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `month_start`)"
+                    },
+                    {
+                      "name": "p25_price",
+                      "expression": "`p25_price`"
+                    },
+                    {
+                      "name": "p50_price",
+                      "expression": "`p50_price`"
+                    },
+                    {
+                      "name": "p75_price",
+                      "expression": "`p75_price`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, Unit / Flat: sale price percentiles (AED), p25 / p50 / p75 by month, last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(month_start)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "p25_price"
+                    },
+                    {
+                      "fieldName": "p50_price"
+                    },
+                    {
+                      "fieldName": "p75_price"
+                    }
+                  ]
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 0,
+            "width": 7,
+            "height": 7
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "64bbca46",
+      "displayName": "monthly_sales_and_value",
+      "layout": [
+        {
+          "widget": {
+            "name": "dubai-property-sales-per-month-count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a728510d",
+                  "fields": [
+                    {
+                      "name": "monthly(month_start)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `month_start`)"
+                    },
+                    {
+                      "name": "sales_count",
+                      "expression": "`sales_count`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all property types: sales per month (count), last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(month_start)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sales_count",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "dubai-property-types-sale-value-per-month",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a728510d",
+                  "fields": [
+                    {
+                      "name": "monthly(month_start)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `month_start`)"
+                    },
+                    {
+                      "name": "total_value",
+                      "expression": "`total_value`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all property types: total sale value per month (AED), last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "colors": [
+                  {
+                    "themeColorType": "visualizationColors",
+                    "position": 1
+                  }
+                ]
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(month_start)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "total_value",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "label": {
+                  "show": false
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "8da774d0",
+      "displayName": "dubai_market_structure",
+      "layout": [
+        {
+          "widget": {
+            "name": "sales-mix-by-type",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "market_mix_monthly",
+                  "fields": [
+                    {
+                      "name": "property_type_en",
+                      "expression": "`property_type_en`"
+                    },
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "measure(sales_count)",
+                      "expression": "MEASURE(`sales_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all property types: share of monthly sales by property type (%), '(not stated)' excluded, last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "percent-stack"
+              },
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "measure(sales_count)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "property_type_en",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 12,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "top-areas-by-count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "top_areas_12m",
+                  "fields": [
+                    {
+                      "name": "area_name",
+                      "expression": "`area_name`"
+                    },
+                    {
+                      "name": "measure(sales_count)",
+                      "expression": "MEASURE(`sales_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai: top 10 areas by sales count, last 12 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "area_name",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "y-reversed"
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "measure(sales_count)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "top-areas-by-value",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "top_areas_12m",
+                  "fields": [
+                    {
+                      "name": "area_name",
+                      "expression": "`area_name`"
+                    },
+                    {
+                      "name": "measure(total_value)",
+                      "expression": "MEASURE(`total_value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai: top 10 areas (by sales count): total sale value (AED), last 12 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "area_name",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "y-reversed"
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "measure(total_value)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-sales-12m",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "market_kpi_12m",
+                  "fields": [
+                    {
+                      "name": "measure(sales_count)",
+                      "expression": "MEASURE(`sales_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all sales: transactions, last 12 full months",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(sales_count)"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-value-12m",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "market_kpi_12m",
+                  "fields": [
+                    {
+                      "name": "measure(total_value)",
+                      "expression": "MEASURE(`total_value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all sales: total sale value (AED), last 12 full months",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(total_value)"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "price_trends",
+      "displayName": "dubai_price_trends",
+      "layout": [
+        {
+          "widget": {
+            "name": "median-sqft-price",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "sqft_median_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "measure(p50_sqft_price)",
+                      "expression": "MEASURE(`p50_sqft_price`)"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "facet": {
+                "type": "wrap",
+                "fieldName": "segment",
+                "scale": {
+                  "type": "categorical"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai: median price per sqft (AED), top 4 property segments, last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "measure(p50_sqft_price)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "offplan-share",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "offplan_share_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "measure(offplan_share)",
+                      "expression": "MEASURE(`offplan_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Dubai, all sales: monthly share of transactions linked to a project (off-plan proxy), last 60 full months",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "measure(offplan_share)",
+                  "format": {
+                    "decimalPlaces": {
+                      "places": 1,
+                      "type": "exact"
+                    },
+                    "type": "number-percent"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}
