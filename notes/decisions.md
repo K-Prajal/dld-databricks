@@ -787,4 +787,92 @@ This entry described a working habit, not an engineering decision, and has been 
 - **Reading (inferred, not observed):** the brief's numbers were computed on a dataset that included a snapshot of the live daily feed with 27 reg_type rows (18 Existing + 9 Off-Plan) and 20 Sales, 4 Ready rows fewer than the file we downloaded. Two exact matches (Sales, Off-Plan) plus the +27 sum make this the only reading consistent with all four numbers.
 - **Side finding:** the 2 quarantined daily rows are both Sales, so the fact holds 18 of the daily 20. All 29 daily rows in stg and the fact have reg_type_en NULL, because conform.py does not map IS_OFFPLAN_EN ('Ready'/'Off-Plan') to the v2 vocabulary. Not recorded before. Next step if needed: map the two values in conform_daily and rebuild.
 
+## D9-001: build_mart is a full rebuild with INSERT OVERWRITE
+- **Date:** 2026-11-26 | **Status:** applied in etl/build_mart.py
+- **Decision:** build_mart runs the five INSERT OVERWRITE statements from the sql/mart files (dim_date, price_monthly, price_percentiles_monthly, price_percentiles_dubai_monthly, market_monthly), counts rows after each write, returns the five (table, count) pairs, and appends one refresh_log row per table (run_id, target_table, rows_written, refreshed_at). sale is a view over core.fact_transaction and refresh_log is the log, so neither is overwritten.
+- **Why:** the mart is fully derived from core, so replacing whole tables each run cannot accumulate duplicates or leave a half-written table, and needs no merge key. The count after each write is the evidence that the write landed.
+
+## D9-002: Seven mart checks in run_all.py
+- **Date:** 2026-11-27 | **Status:** applied; last run_checks result 89 rows, 89 passed, 0 failed
+- **Decision:** seven mart checks, each one small function returning the four-key dict with table names as function defaults, each broken once to prove it can fail (both sides where the check has two sides):
+  - mart_grain_unique — grain keys unique per table (the_date for dim_date; area_id, month_start, property_type_en, property_sub_type_en for the other four)
+  - mart_totals_match_sale — market_monthly's sum(sales_count) and sum(total_value) equal the sale view's count(*) and sum(actual_worth), so the aggregate cannot drift from the rows it was built from
+  - mart_prices_valid — the price columns (mean_sqft_price, p25_price) on the tables that have them
+  - mart_percentile_order
+  - mart_dubai_keys_agree
+  - mart_dim_date_complete
+  - mart_refresh_log_latest — the latest run_id logged exactly the five expected tables, and each logged rows_written equals the current count
+- **Break tests:** run by passing a different object through the function defaults, never by touching a dld object.
+- **Known limit:** the value side of mart_totals_match_sale is not proven by its break test alone.
+
+## D9-003: Small mart rules
+- **Date:** 2026-11-27 | **Status:** applied
+- **Decision:** refresh_log.refreshed_at is stored in UTC (IST is +5:30), same rule as check_run.checked_at (D1-021). dim_date.is_weekend marks Saturday and Sunday only. The partial-month rule reads dim_date.
+
+## D9-004: The dashboard is a workspace object, recorded like a job
+- **Date:** 2026-11-27 | **Status:** built by hand, not in Git
+- **Decision:** dld_mart_dashboard has 3 charts and reads price_percentiles_dubai_monthly and market_monthly only; widget 3 was skipped. It is recorded here like the jobs (D1-023).
+- **Chart choice:** the percentile chart shows the total AED price, not the sqft price. Unit / Flat is the safe percentile group; Villa / Villa is thin; the rest are too thin. The thin-cell counts are check level, not verified.
+- **Not verified:** whether the dashboard is published and how it would look to a reader.
+
+## D9-005: Unexplained mart findings, recorded not investigated
+- **Date:** 2026-11-27 | **Status:** recorded; nothing was adjusted
+- **Measured:** an unexplained step down in the market line from April to May 2026. Tiny actual_worth values. 3 percentile-only keys (check level).
+- **Cross-reference:** the 5,759 old dates (1966 to 1999) are already recorded in D5-016 and were not investigated there either.
+- **Decision:** all recorded as-is, no cause was tested before the D9 wrap-up.
+
+## D9-006: dld_reader — a hand-made group with deny-by-default grants
+- **Date:** 2026-11-29 | **Status:** applied, migrations 019 to 021
+- **Decision:** group dld_reader was created by hand (an account-level object, not DDL in dld). Entitlements: Consumer access On, Databricks SQL access On, Workspace access Off, Admin Off. I am not a member.
+- **Grants:** USE CATALOG dld, USE SCHEMA dld.mart, SELECT on price_percentiles_monthly, price_percentiles_dubai_monthly, market_monthly. Nothing else.
+- **Rejected:** schema-level SELECT on dld.mart — it would also expose mart.sale, the sales view over the fact.
+- **Design:** grants deny by default (an ungranted table is invisible to the reader), while the row filter and column mask on the granted tables are default-open demonstrations (D9-008).
+
+## D9-007: The filter that hid nothing — fix forward 019 to 020
+- **Date:** 2026-11-29 | **Status:** applied
+- **Context:** the first row filter (migration 019) hid nothing.
+- **Decision:** migration 020 added the working filter (dld.mart.reader_labelled_filter on property_sub_type_en of price_percentiles_monthly). 019 stayed applied and unedited, so the ledger and history show both. Fix forward, never edit an applied migration.
+- **Limits:** the filter depends on the literal '(not stated)' — if that label ever changes upstream, the filter must change too. The owner is not exempt from filters and masks.
+- **Proof order and cleanup:** INSERT OVERWRITE with the filter attached was proven on learn.probe_d9 first, then run on the real table. learn.probe_d9 was dropped in the end-of-D9 cleanup on 30 Nov (CASCADE, taking price_percentiles_probe with it), verified gone by SHOW SCHEMAS; learn.raw held no practice tables by then, they had already been cleaned earlier.
+
+## D9-008: Masks and filters are demonstrations, and their limits
+- **Date:** 2026-11-29 | **Status:** applied
+- **Decision:** the mart holds no personal data, so the mask (reader_p50_mask on p50_price) and the filter are demonstrations of the mechanism, not protection.
+- **Known gap:** the mask is on price_percentiles_monthly only; price_percentiles_dubai_monthly is granted UNMASKED.
+- **Proof limit:** grants are proven only by SHOW GRANTS — there is no second user and I am not in dld_reader.
+- **Not investigated:** why the mart has no -1 or -2 rows.
+- **Maintenance:** mart_reader_grants pins the literal names from migrations 019 to 021, so a new mart table needs a new grant and a check update. Two small checks (mart_reader_grants, mart_reader_controls) were chosen over one combined check, per the one-fault-per-function rule.
+- **Not verified:** whether a reader needs EXECUTE on the functions; whether a reader can query mart.sale without access to core.fact_transaction; whether SHOW GRANTS works on a TEMP VIEW; whether DROP ROW FILTER is safe on a table with no filter.
+
+## D9-009: Maintenance belongs to Predictive Optimization
+- **Date:** 2026-11-30 | **Status:** observed
+- **Observed:** Predictive Optimization is ENABLE at metastore level; it ran OPTIMIZE and COMPUTE STATS on core.fact_transaction on 26 and 27 Nov, and nothing on market_monthly (my reading: one small file — not verified).
+- **Decision:** no OPTIMIZE or VACUUM of our own in code, jobs or migrations. They act on files, not table definitions, so they do not belong in the migration ledger; ownership stays with Predictive Optimization. Its schedule and limits on Free Edition are unknown (known gap).
+- **Manual actions:** one manual OPTIMIZE on core.fact_transaction, a demonstration no-op: 0 files added, 0 removed, both files already inside the 16 to 64 MB target ranges, no commit written. VACUUM RETAIN 168 HOURS DRY RUN returned 0 files on fact_transaction and market_monthly (all files under 168 hours old). No real VACUUM was ever run.
+- **Verified on 30 Nov (recheck):** SHOW TBLPROPERTIES sets no retention property on fact_transaction or market_monthly, so the 7-day deletedFileRetentionDuration default applies. The fact's history: CREATE 25 Nov, two MERGEs 26 Nov, two OPTIMIZE commits 9 seconds apart 26 Nov (why two: not verified), SET TBLPROPERTIES 27 Nov (what it set: not verified), COMPUTE STATS 27 Nov, and nothing after — the manual Step 8 OPTIMIZE wrote no commit, confirmed. market_monthly holds three WRITE versions (27 Nov 09:44, before the first refresh_log run at 10:47 — the build before refresh_log existed; 27 Nov 10:47; 30 Nov 05:59) against two refresh_log runs.
+- **Dropped:** a file-count check. Its limit would have been a guess, run_checks has no trigger so nothing would re-assert it, and refresh_log itself grows about five files per run (10 rows in 10 files of about 1.8 KB after 2 runs, nothing compacts it).
+- **From creation:** core.fact_transaction has deletion vectors and row tracking.
+
+## D9-010: The freshness alert is a demonstration with no recipient
+- **Date:** 2026-11-30 | **Status:** live in the workspace, not in Git
+- **Decision:** alert d9_freshness_alert, recorded here like the jobs and the dashboard. The query reads days_old = datediff(current_date(), max(instance_date)) from core.fact_transaction; condition FIRST_ROW days_old > 7; notify Once; no recipient, because the data is a one-off snapshot; schedule daily 08:00 IST.
+- **State:** the newest instance_date is 2026-08-24, so the alert is red on purpose (98 days old when measured on 30 Nov). Manual run 30 Nov: Triggered, "No notifications were sent" (no recipient). The quiet state was proven at threshold 120 (OK).
+- **Not verified:** the first scheduled 08:00 run — check the evaluation history after 08:00 IST on 1 Dec, one new row expected.
+- **Cleanup:** pause or delete, decision due after the first scheduled 08:00 IST run is observed on 1 Dec.
+
+## D9-011: Dashboard extended to 4 pages and 10 widgets (supersedes the 3-chart state in D9-004, which stays unedited as history)
+- **Date:** 2026-11-30 | **Status:** built in the dashboard editor; state read from the dashboard file, not in Git
+- **Change:** the dashboard grew from 3 charts to 4 pages with 10 widgets:
+  - dubai_unit_flat_percentiles: Unit/Flat p25/p50/p75 total sale price (AED) by month, last 60 full months (line).
+  - monthly_sales_and_value: sales per month (bar) and total sale value per month (bar), last 60 full months.
+  - dubai_market_structure: two KPI counters (transactions, total value, last 12 full months), a percent-stacked area of the monthly sales mix by property type ('(not stated)' excluded), and top 10 areas by sales count (bar) with the same areas' total value (bar), last 12 full months.
+  - dubai_price_trends: median price per sqft for the top 4 segments (percentile_cont at the month and segment grain, shown as small multiples — facet by segment, 2 columns — after the single 4-line chart proved unreadable), and the monthly share of sales linked to a project — the off-plan proxy (line), last 60 full months.
+- **Tables read (from the dashboard file):** dld.mart.dim_date (the full-month cutoff in every dataset), dld.mart.market_monthly, dld.mart.price_percentiles_dubai_monthly, dld.mart.sale, and dld.core.dim_area (area names for the top 10 charts).
+- **Cutoff rule:** every dataset derives last_full_month from dim_date: the dates from the newest stamped date to the month end are generated, and if any weekday is still missing, the month is not full and the window ends the month before.
+- **Measured (30 Nov, own query):** the last full month is 2026-07; the 12-month KPIs are 196,202 transactions and 613,314,407,748 AED; the top 4 segments by priced-sale count are Unit / Flat (557,739), Villa / Villa (65,031), Unit / Office (16,437), Unit / Hotel Apartment (11,853).
+- **Masked columns avoided:** no dataset reads a masked column — p50_price in price_percentiles_monthly (reader mask, D9 Step 7) is not used.
+- **Deviation from the mart-only rule:** the top 10 charts join dld.core.dim_area, outside the mart. Accepted, because the dashboard is a demonstration, and recorded as a known gap, not fixed.
+- **Reader consequence (read from the grant list, not tested):** dld_reader can SELECT price_percentiles_monthly, price_percentiles_dubai_monthly and market_monthly only. dim_date, mart.sale and core.dim_area are not granted, so every widget's cutoff fails and the four widgets that read mart.sale or dim_area fail on top — the whole dashboard fails for the reader. A fix would need a mart areas object and grants for dim_date and mart.sale; not done at D9's end.
+- **Not verified:** whether the dashboard is published, and how it renders.
+
 

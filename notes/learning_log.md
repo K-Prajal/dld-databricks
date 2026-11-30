@@ -87,9 +87,9 @@
 - Guessed `raw` as the volume column name. Look at the real columns with printSchema() before writing.
 
 **Still open**
-- check_volumes blanks, check_ledger (try/except), check_drift, main/runner, the Lakeflow Job, optional get_applied tests, the explain-back items, and ticking the skills checklist.
-- Not yet used: the uploaded brief HTML saved without its content, so I need a PDF or pasted text if I want to reference it.
-- Not ticked yet: skills checklist. Items 2 to 6 of the remaining D1 work are unfinished.
+- check_volumes blanks, check_ledger (try/except), check_drift, main/runner, the Lakeflow Job — (closed the same day: run_all.py finished and the run_checks job created). The explain-back items — (closed 26 Nov: the D2 and D3 explain-backs). Ticking the skills checklist — (closed: done.)
+- Not yet used: the uploaded brief HTML saved without its content, so I need a PDF or pasted text if I want to reference it. (closed: the brief's numbers were used in the D5 close-out.)
+- Not ticked yet: skills checklist. Items 2 to 6 of the remaining D1 work are unfinished. (closed: the checklist was done and D1 completed.)
 
 **Done today (additions)**
 - run_all.py finished: check_schemas, check_volumes, check_ledger, check_drift, main.
@@ -115,7 +115,7 @@
 - Skipped predictions before running code. Do it every time.
 
 **Still open**
-- Lakeflow Job (I need to study jobs first), optional get_applied tests, the explain-back items, the skills checklist tick.
+- Lakeflow Job (I need to study jobs first) — (closed the same day: the run_checks job). The explain-back items — (closed 26 Nov: the D2 and D3 explain-backs). The skills checklist tick — (closed: done.)
 
 **Done (job)**
 - Created notebooks/d1_run_checks (one cell) and the job run_checks. First run Succeeded, a deliberate "bogus" run Failed, retries switched off, final run Succeeded.
@@ -164,10 +164,10 @@
 - Guessed an option name (`header`) instead of checking the documented options list first.
 
 **Still open**
-- Fix the SAS link (before Step 5): full link on one line, browser test; ask sir for a fresh one if needed.
-- Step 3 design session (names vs types is the first question).
-- Practice objects in learn.raw (d2_excel_test, d2_excel_test2, Practice set.xlsx): clean up at the end of D2.
-- D1 leftovers: skills checklist unticked; patterns.md updates (try/except-to-data, set subtraction, one run_id per run, deliberate-failure test, read-the-error's-suggestion).
+- Fix the SAS link (before Step 5): full link on one line, browser test; ask sir for a fresh one if needed. (closed in D2 Step 4: the fresh link was browser-tested.)
+- Step 3 design session (names vs types is the first question). (closed in D2 Step 3: settled by D2-007 and then D2-012.)
+- Practice objects in learn.raw (d2_excel_test, d2_excel_test2, Practice set.xlsx): clean up at the end of D2. (closed after D2: the tables were dropped and Practice set.xlsx is gone — verified 30 Nov.)
+- D1 leftovers: skills checklist unticked — (closed: done); patterns.md updates (try/except-to-data, set subtraction, one run_id per run, deliberate-failure test, read-the-error's-suggestion) — (closed: folded into the cheat sheet.)
 
 ## 2026-11-05 — D2 Step 3 (raw layer design)
 
@@ -191,10 +191,10 @@
 - I let the assistant add cells without my approval (a listing cell I then deleted). New rule: no cell without an explanation and my yes first.
 
 **Still open**
-- Fix the SAS link (before Step 5): one line, browser test, fresh link from sir if needed.
-- Step 4: design the download from Blob into the 5 landing subfolders.
-- Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx.
-- D1 leftovers: skills checklist; patterns.md updates (add: wrong option names are silently ignored).
+- Fix the SAS link (before Step 5): one line, browser test, fresh link from sir if needed. (closed in D2 Step 4.)
+- Step 4: design the download from Blob into the 5 landing subfolders. (closed in D2 Step 4; the layout was later revised to the Blob mirror, D2-009.)
+- Clean up learn practice objects at the end of D2: d2_excel_test, d2_excel_test2, d2_excel_test3, Practice set.xlsx. (closed after D2: dropped and gone — verified 30 Nov.)
+- D1 leftovers: skills checklist — (closed: done); patterns.md updates (add: wrong option names are silently ignored) — (closed: folded into the cheat sheet.)
 
 ## 2026-11-15: D2 Step 4 (download Blob to landing)
 
@@ -220,8 +220,8 @@
 - I accepted code that assumed download_blob() is a context manager, without testing it. Do not assume what an API object supports. Let the error tell me.
 
 **Still open (then)**
-- patterns.md: wrong option names are silently ignored, not every object is a context manager, one-time cells are never re-run, MiB vs MB, expected runtime as a signal.
-- Skills checklist.
+- patterns.md: wrong option names are silently ignored, not every object is a context manager, one-time cells are never re-run, MiB vs MB, expected runtime as a signal. (closed: folded into the cheat sheet.)
+- Skills checklist. (closed: done.)
 
 ## 2026-11-15: D2 Step 5 (production extract notebook)
 
@@ -240,8 +240,8 @@
 - The profiling cell assumed clusterUsageTags exist, and it broke on the first serverless run. Same rule as the Step 4 bug: test an API assumption, do not carry it over from classic clusters.
 
 **Still open (then)**
-- patterns.md: conf.get default does not protect, a pinned install can downgrade.
-- Skills checklist.
+- patterns.md: conf.get default does not protect, a pinned install can downgrade. (closed: folded into the cheat sheet.)
+- Skills checklist. (closed: done.)
 
 ## D2 Steps 6 to 11
 
@@ -300,7 +300,7 @@
 - Found that decisions.md still held D2-007 and D2-008, which contradict all-STRING.
 
 **Still open**
-- Genie tasks G1, G3 and G4. Skills checklist. Topic 5 note ("separate catalog" is wrong, D2 is inside dld). Reword and commit d2_extract and the notes.
+- Skills checklist — (closed: done). Reword and commit d2_extract and the notes — (closed 19 Nov.)
 
 **Explain-back (D2, closed 2026-11-26)**
 - Registry decides, log records: the registry is state, a hash gate that stops the same content loading twice, because raw loads append. The log is evidence only and gates nothing. If the log decided, one lost log row would duplicate or skip a load. The same bytes under a new name give the same SHA-256, so the registry skips it: the path is where I saw the content, the hash is the content.
@@ -339,7 +339,7 @@
 - 16,334 buildings name a project missing from projects_v2 (cause unknown).
 - 1 developer id exists in neither v1 nor v2.
 - Rung 5 untested. Arabic normalisation not verified. is_free_hold not profiled.
-- Skills checklist, patterns.md additions.
+- Skills checklist — (closed: done); patterns.md additions — (closed: folded into the cheat sheet.)
 
 **Explain-back (D3, closed 2026-11-26)**
 - Stale table vs correct code: a table is the output of the last code that wrote it. Fixing build_bridges.py did not add the missing project to name_project_bridge until the table was rebuilt. Code correct is not data correct: rebuild, then count again.
@@ -368,7 +368,7 @@
 - Sent predictions after the run, and gave reasons like "as we had already checked" instead of a rule.
 
 **Still open**
-- Cause of the 346 actual_worth differences. Meaning of the daily id. Idempotency test for build_stg_daily.
+- Cause of the 346 actual_worth differences — (part closed in D5-014: split into 335 v2-only and 11 v1-only; cause still unknown). Meaning of the daily id. Idempotency test for build_stg_daily.
 
 
 ## D5 Fact and history (2026-11-26)
@@ -396,10 +396,10 @@
 - A prediction sent together with the output, with a reason about why I drop the tables and not about the result.
 
 **Still open**
-- Reconcile check against raw.sale_index_v2.
+- Reconcile check against raw.sale_index_v2. (closed later in D5: check_reconcile.py, one run 73 rows, 0 failed.)
 - Same deal under a daily id and a bulk id: detected, not fixed.
-- 12,141 rows with a project name found only in another area get -1.
-- Explain-back: SCD1 vs SCD2, names out of the hash, liquid clustering vs partitioning, averaging medians, hash vs key, empty MERGE commit.
+- 12,141 rows with a project name found only in another area get -1. (closed 30 Nov: re-measured with my own query — exactly 12,141 ids, the name exists in the bridge only under other areas, so the name+area join gives -1 by design, not an error.)
+- Explain-back: SCD1 vs SCD2, names out of the hash, liquid clustering vs partitioning, averaging medians, hash vs key, empty MERGE commit. (closed in the D5 explain-back below.)
 
 **Explain-back (D5)**
 - SCD1 vs SCD2: SCD1 overwrites and the old value is gone. SCD2 closes the old row and adds a current one, so I can ask what a value was before a change. fact_transaction is SCD1-like (overwritten, with _last_changed_at) and fact_transaction_history is SCD2.
@@ -424,7 +424,7 @@
 - A check that returns a list is added with extend. append would nest the list.
 - A check module must not import run_all.py, otherwise run_all.py importing it makes a circle.
 - Two counts that look like a mismatch can answer two questions: "before 2000" is not the same as "impossible years 1416 to 1422". Split the count before editing a note.
-- An answer from a Genie question describes our tables only. It cannot tell what DLD's index means.
+- An answer about our own tables describes our tables only. It cannot tell what DLD's index means.
  - A check reproduced by a different query is stronger evidence: the own-query check used a date range and a separate index read, so a shared filter mistake could not hide.
 
 **Mistakes to remember**
@@ -432,7 +432,7 @@
 - Gave "that is how we designed it" as the whole reason, without saying why passed does not depend on the gap.
 
 **Still open**
-- The 5,539 difference between 1,361,332 sales and the brief's 1,355,793: cause unknown.
+- The 5,539 difference between 1,361,332 sales and the brief's 1,355,793: cause unknown. (closed in the D5 close-out: split by source — 5,541 v1-only and 18 daily, minus the 20 raw gap.)
 - 5,759 dates from 1966 to 1999: kept, not investigated.
 - Whether the index columns are a total price in AED: not verified.
 
@@ -441,3 +441,92 @@
 - **What broke:** the fact held 5,539 more sales than the brief and I had no split. Raw v2 itself is 20 sales below the brief, and the brief's own reg_type pair sums 27 above its row count.
 - **Why:** the fact is v2 plus v1-only plus daily rows. By source the extra sales are 5,541 (v1-only) and 18 (daily), 5,559 in total. 5,559 minus the 20 raw gap gives 5,539.
 - **Learned:** a total can hide two separate differences, so split a difference by source and check that each part adds up. A limit I accept is written down with its reason and its next step.
+
+## 2026-11-26–27 — D9 Steps 1–4: mart design and build
+**Done**
+- Migration 016 (mart objects), 017 (sale view with has_project), 018 (property_sub_type_en into the grain + price_percentiles_dubai_monthly).
+- Built dim_date (18,864 rows, 1975-01-01 to 2026-08-24, one row per day), mart.sale (1,361,332 sales rows), price_monthly (50,956), price_percentiles_monthly (50,959), price_percentiles_dubai_monthly (2,736), market_monthly (50,959).
+
+**Learned**
+- The Dubai-wide percentiles are computed from the sale rows at the month x type x sub-type grain, never from the area medians. Rule 9 in practice again.
+- instance_date is a processing stamp: Saturday almost never appears (1 stamp ever) and Sunday twice. Pre-2022 Fridays are sparse (10,729 against 160k–340k on other days — the old UAE Fri–Sat weekend), and Fridays from 2022 look like any weekday (124,130).
+- price_monthly is 50,956 and the percentile tables 50,959: the 3 missing cells each have 1 sale and none priced: 459 (2019-04, Building/Building) and 482, 506 (both 2026-08, Building/Villa).
+- coalesce(property_sub_type_en, '(not stated)') became part of the grain: 203,250 NULL sub-types, 31,115 '(not stated)' rows in price_monthly, 25 unpriced sales of 1,361,332.
+- The GROUP BY repeats the expressions in both the scratch cell and the sql/mart file, with {MONTH} and {SUB_TYPE} Python constants substituted by str.replace. A live test showed GROUP BY on an alias resolves to the alias — the feared shadowing did not happen here.
+- A totals check is strongest when both sides come from different tables: market_monthly's sum(sales_count) = 1,361,332 and sum(total_value) = 3,747,613,419,672.00, both re-verified live on 30 Nov.
+
+## 2026-11-27 — D9 Step 5: build_mart
+**Done**
+- etl/build_mart.py: 5 INSERT OVERWRITE files in sql/mart/, fixed-order TABLES dict, two helpers, main(spark, repo); counts after each write; 5 refresh_log rows per run (10 rows after 2 runs).
+- Seven mart checks added to run_all.py; run_checks last result 89 rows, 89 passed, 0 failed.
+
+**Learned**
+- A fully derived mart needs no MERGE: INSERT OVERWRITE cannot leave duplicates or a half-written table.
+- refresh_log is append-only with one run_id per run — the mart equivalent of check_run.
+- A break test must target each side of a check: the value side of mart_totals_match_sale is still unproven by its break test alone.
+
+## 2026-11-27 — D9 Step 6: dashboard
+**Done**
+- Built dld_mart_dashboard by hand: 3 charts on price_percentiles_dubai_monthly and market_monthly only; widget 3 skipped.
+
+**Learned**
+- The percentile chart shows total AED price, not sqft price, because the sqft prices come only from the 1,361,307 priced sales and the thin groups make them noisy. 
+- Unit / Flat is the safe percentile group, Villa / Villa thin, the rest too thin. Thin-cell counts, check level.
+
+## 2026-11-29–30 — D9 Step 7: grants, mask, filter
+**Done**
+- Group dld_reader by hand (Consumer On, Databricks SQL On, Workspace Off, Admin Off), migrations 019–021, checks mart_reader_grants and mart_reader_controls, both broken once.
+- The first row filter (019) hid nothing; 020 added the working one. Fix forward, second time after 006.
+
+**Learned**
+- information_schema.row_filters and column_masks list the controls attached to a table — that is how a check can pin them.
+- The owner is NOT exempt from row filters and column masks. I saw the filtered view myself.
+- SHOW GRANTS returns ActionType / ObjectType / ObjectKey — grants are provable without a second user, but only to that extent.
+- A column mask opens with UNMASKED granted; price_percentiles_dubai_monthly has that grant, a known gap.
+- Schema-level SELECT would have exposed mart.sale too, so grants went table by table.
+
+## 2026-11-30 — D9 Step 8: OPTIMIZE, VACUUM, alert
+**Done**
+- Manual OPTIMIZE on core.fact_transaction: no-op (0 added, 0 removed, both files already in the 16–64 MB range, no commit written).
+- VACUUM RETAIN 168 HOURS DRY RUN: 0 files on fact_transaction and market_monthly. No real VACUUM ever run.
+- DESCRIBE DETAIL on core.fact_transaction: 2 files, 96,288,283 bytes (~96 MB).
+- Built d9_freshness_alert: days_old > 7, FIRST_ROW, notify Once, no recipient, daily 08:00 IST.
+
+**Learned**
+- OPTIMIZE plans nothing when every file is already inside the target range — and a no-op writes no commit.
+- DRY RUN is the safe form of VACUUM; all our files are under 168 hours old, so nothing qualifies.
+- OPTIMIZE and VACUUM act on files, not table definitions, so they are not migrations. Predictive Optimization (metastore ENABLE) owns maintenance — it ran OPTIMIZE and COMPUTE STATS on fact_transaction on 26–27 Nov and skipped the mart tables.
+- An alert's condition has sides to test too: the red state (98 > 7, "No notifications were sent") and the quiet state (threshold 120, OK).
+
+## 2026-11-30 — D9 cleanup
+**Done**
+- Dropped learn.probe_d9 (CASCADE, with price_percentiles_probe), verified gone by SHOW SCHEMAS. learn.raw was already empty — the d2_excel practice tables were cleaned earlier.
+- Kept learn.core (21 Topic 5/8 practice tables) and the learn.raw volumes: they are my certification study material.
+
+**Learned**
+- Inventory first, drop second: SHOW SCHEMAS / SHOW TABLES / information_schema.volumes before any DROP, and stop at anything unexpected.
+
+## 2026-11-30 — D9: dashboard extended
+
+**Done**
+- Extended dld_mart_dashboard from 3 charts to 4 pages and 10 widgets: the percentiles line, sales and value bars, two KPI counters, a sales-mix stacked area, top 10 areas by count and by value, a median-sqft line (top 4 segments) and an off-plan share line.
+- Every dataset takes its window from a full-month cutoff built on dim_date, and the notes now record the true table list (dim_date, market_monthly, price_percentiles_dubai_monthly, mart.sale, core.dim_area) in D9-011.
+- Recorded the mart-only deviation (core.dim_area in the top 10 charts) and the reader consequence: the reader grants cover three tables only, so the whole dashboard fails for a reader — known gap, not fixed.
+- Verified the widgets' numbers with my own query: last full month 2026-07; the 12-month KPIs are 196,202 transactions and 613,314,407,748 AED; the top 4 segments are Unit / Flat, Villa / Villa, Unit / Office, Unit / Hotel Apartment.
+
+**Learned**
+- A percent-stacked area shows share over time with no extra table: the mix chart needs only market_monthly.
+- An off-plan proxy is a question answered by one column: has_project (migration 017) gives the share of sales linked to a project without a new fact.
+- The full-month cutoff is a query in its own right: generate the dates from the newest stamp to the month end; if a weekday is missing, the month is not full yet.
+- A median in a chart still follows the grain rule: the sqft chart computes percentile_cont at the month-and-segment grain, never an average of medians.
+- Four lines on one chart were unreadable; small multiples (facet by segment) fixed it. The chart type is a readability decision, not only a style one.
+- The new pages read no masked column: p50_price stays out of every dataset, so no chart needs the mask exception.
+- The reader view of a dashboard is decided by the grants, not by the charts: the cutoff reads dim_date, so a reader with three table grants sees none of it.
+
+
+
+**Still open (D9)**
+- The alert's first scheduled 08:00 IST run — read the evaluation history on 1 Dec, then decide pause or delete.
+- The carried not-verified list from decisions.md D9-008/D9-009/D9-010 — (part closed 30 Nov: the deletedFileRetentionDuration default is verified).
+- Cheat sheet update — (closed 30 Nov).
+- Optional README, mentor message, final post.

@@ -29,6 +29,11 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | Calendar month of a date | `trunc(date_col, 'MM')` |
 | Value from the row with the largest other value | `max_by(month, abs(gap_pct))` |
 | Text to number, bad text becomes NULL | `try_cast(col AS DOUBLE)` |
+| Compact small files | `OPTIMIZE t;` (no-op when every file is already in the target range: 0 added, 0 removed, no commit written) |
+| See what VACUUM would delete, delete nothing | `VACUUM t RETAIN 168 HOURS DRY RUN;` (168 hours = 7 days, the default; never RETAIN 0) |
+| Delete files no version references | `VACUUM t RETAIN 168 HOURS;` (we never ran one) |
+| File count and byte size of a table | `DESCRIBE DETAIL t;` (numFiles, sizeInBytes) |
+| Who maintained a table | `DESCRIBE HISTORY t;` (look for OPTIMIZE / COMPUTE STATS versions; UTC times) |
 
 
 ### PySpark
@@ -64,6 +69,26 @@ Part A: what a command does. Part B: where to look when stuck. Part C: shortcuts
 | `FORMAT_OPTIONS` | read rules for the source (`headerRows`) |
 | `COPY_OPTIONS` | write rules for the target (`mergeSchema`) |
 | Wrong option name | fails silently, so check the option list first |
+
+### Table maintenance
+| Piece | What it does |
+|---|---|
+| Predictive Optimization | runs OPTIMIZE, VACUUM and ANALYZE on Unity Catalog managed tables by itself (docs), on serverless compute billed separately |
+| Where it is set | account / catalog / schema / table level; managed tables inherit the account value (docs) |
+| Its VACUUM retention | `delta.deletedFileRetentionDuration`, default 7 days; not set on our tables (SHOW TBLPROPERTIES, 30 Nov), so the default applies |
+| Ours | ENABLE at metastore level; it ran OPTIMIZE and COMPUTE STATS on fact_transaction on 26–27 Nov and skipped the mart tables |
+| Its schedule and limits on Free Edition | not verified (docs say Premium plan or above, but ours ran on Free Edition) |
+
+### SQL alerts
+| Piece | What it does |
+|---|---|
+| Query | one SELECT returning one row; the watched value is a column of that row (`days_old = datediff(current_date(), max(instance_date))`) |
+| Condition | that column against a static threshold (`days_old > 7`), on FIRST_ROW |
+| Notify Once | notification on status change (OK to TRIGGERED and back), not every triggered run (docs, legacy alerts; ours not verified); a manual refresh does not notify |
+| No recipient | possible; a run shows Triggered and "No notifications were sent" |
+| Schedule | ours: daily 08:00 IST |
+| Evaluation history | one row per run — manual runs confirmed, the first scheduled run is checked on 1 Dec; `system.alert.alert_evaluation_history` holds them (docs, not tried on Free Edition) |
+| Test both sides | red (threshold below the real value) and quiet (threshold above it) |
 
 ### Python
 | Goal | Command |
@@ -136,6 +161,9 @@ def check_x(spark):
 | Two counts look like a mismatch | check whether they answer different questions, then split the count (for example by year band) before editing a note |
 | A check passes but a fault is planted | the check records a measure and does not fail on it: read its detail text |
 | A check returns a list and main breaks | use results.extend, not results.append |
+| Table slow or file count unknown | `DESCRIBE DETAIL t` (numFiles, sizeInBytes) |
+| OPTIMIZE or VACUUM ran by itself | `DESCRIBE HISTORY t` (OPTIMIZE / COMPUTE STATS versions: Predictive Optimization owns maintenance) |
+| Alert red or quiet | the alert's evaluation history |
 
 
 ## Part C: shortcuts and rules that save time
@@ -174,3 +202,6 @@ def check_x(spark):
 - A check can record a gap without failing. Read the detail, and break-test it by reading the detail.
 - A check module does not import run_all.py (circular import).
 - Check one month of a measure with a separate query that uses different filters.
+- DRY RUN first for anything that deletes files, and never RETAIN 0.
+- OPTIMIZE and VACUUM act on files, not table definitions, so they are not migrations.
+- An alert's condition has two sides: test the red state and the quiet state.
