@@ -81,6 +81,7 @@ MART_PCT_AREA_TABLE = "dld.mart.price_percentiles_monthly"
 MART_PCT_DUBAI_TABLE = "dld.mart.price_percentiles_dubai_monthly"
 MART_MARKET_TABLE = "dld.mart.market_monthly"
 MART_REFRESH_LOG_TABLE = "dld.mart.refresh_log"
+
 MART_GRAIN_KEYS = {
     MART_DIM_DATE_TABLE: "the_date",
     MART_PRICE_TABLE: "area_id, month_start, property_type_en, property_sub_type_en",
@@ -101,6 +102,25 @@ MART_EXPECTED_LOG_TABLES = [
     "dld.mart.price_percentiles_dubai_monthly",
     "dld.mart.market_monthly",
 ]
+
+MART_READER_GROUP = "dld_reader"
+MART_READER_OBJECTS = [
+    "CATALOG dld",
+    "SCHEMA dld.mart",
+    f"TABLE {MART_PCT_AREA_TABLE}",
+    f"TABLE {MART_PCT_DUBAI_TABLE}",
+    f"TABLE {MART_MARKET_TABLE}",
+]
+MART_READER_GRANTS = {
+    ("USE CATALOG", "CATALOG", "dld"),
+    ("USE SCHEMA", "SCHEMA", "dld.mart"),
+    ("SELECT", "TABLE", MART_PCT_AREA_TABLE),
+    ("SELECT", "TABLE", MART_PCT_DUBAI_TABLE),
+    ("SELECT", "TABLE", MART_MARKET_TABLE),
+}
+MART_EXPECTED_FILTER = ("dld.mart.reader_labelled_filter", "property_sub_type_en")
+MART_EXPECTED_MASK = ("p50_price", "dld.mart.reader_p50_mask")
+
 
 def could_not_run(check_name, target, error):
     return {
@@ -614,7 +634,7 @@ def check_daily_bulk_duplicate(spark, fact=FACT_TABLE, daily_source=DAILY_SOURCE
         }
     except Exception as e:
         return could_not_run("daily_bulk_duplicate", fact, e)
-    
+
 def check_mart_grain_unique(spark, tables=MART_GRAIN_KEYS):
     results = []
     for table, key in tables.items():
@@ -761,7 +781,62 @@ def check_mart_refresh_log_latest(spark, log=MART_REFRESH_LOG_TABLE, expected=MA
         }
     except Exception as e:
         return could_not_run("mart_refresh_log_latest", log, e)
-    
+
+
+def check_mart_reader_grants(spark, group=MART_READER_GROUP, objects=MART_READER_OBJECTS,
+                             expected=MART_READER_GRANTS):
+    target = f"group {group}"
+    try:
+        found = set()
+        for obj in objects:
+            for r in spark.sql(f"SHOW GRANTS `{group}` ON {obj}").collect():
+                found.add((r["ActionType"], r["ObjectType"], r["ObjectKey"]))
+        missing = sorted(expected - found)
+        extra = sorted(found - expected)
+        findings = []
+        if missing:
+            findings.append(f"missing: {missing}")
+        if extra:
+            findings.append(f"extra: {extra}")
+        return {
+            "check_name": "mart_reader_grants",
+            "target": target,
+            "passed": not findings,
+            "detail": "ok" if not findings else "; ".join(findings),
+        }
+    except Exception as e:
+        return could_not_run("mart_reader_grants", target, e)
+
+
+def check_mart_reader_controls(spark, table=MART_PCT_AREA_TABLE, expected_filter=MART_EXPECTED_FILTER,
+                               expected_mask=MART_EXPECTED_MASK):
+    try:
+        schema_name = table.split(".")[1]
+        table_name = table.split(".")[2]
+        filters = spark.sql(
+            "SELECT filter_name, target_columns FROM dld.information_schema.row_filters "
+            f"WHERE table_schema = '{schema_name}' AND table_name = '{table_name}'"
+        ).collect()
+        masks = spark.sql(
+            "SELECT column_name, mask_name FROM dld.information_schema.column_masks "
+            f"WHERE table_schema = '{schema_name}' AND table_name = '{table_name}'"
+        ).collect()
+        found_filters = {(r["filter_name"], r["target_columns"]) for r in filters}
+        found_masks = {(r["column_name"], r["mask_name"]) for r in masks}
+        findings = []
+        if found_filters != {expected_filter}:
+            findings.append(f"row filters: {sorted(found_filters)}, expected {[expected_filter]}")
+        if found_masks != {expected_mask}:
+            findings.append(f"column masks: {sorted(found_masks)}, expected {[expected_mask]}")
+        return {
+            "check_name": "mart_reader_controls",
+            "target": table,
+            "passed": not findings,
+            "detail": "ok" if not findings else "; ".join(findings),
+        }
+    except Exception as e:
+        return could_not_run("mart_reader_controls", table, e)
+
 
 def main(spark, sql_dir):
     run_id = str(uuid.uuid4())
@@ -800,6 +875,8 @@ def main(spark, sql_dir):
     results.append(check_mart_dubai_keys_agree(spark))
     results.append(check_mart_dim_date_complete(spark))
     results.append(check_mart_refresh_log_latest(spark))
+    results.append(check_mart_reader_grants(spark))
+    results.append(check_mart_reader_controls(spark))
     results.extend(check_reconcile(spark))
     rows = [(run_id, now, r["check_name"], r["target"], r["passed"], r["detail"])
             for r in results]
